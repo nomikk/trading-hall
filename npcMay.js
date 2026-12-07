@@ -1,0 +1,464 @@
+// NPC Mây — nhân viên pha chế quầy cafe (NPC AI đầu tiên của sảnh).
+// Giai đoạn 1: NPC TĨNH đứng trước quầy cafe, "não" là ENGINE KỊCH BẢN viết
+// theo hồ sơ nhân vật đã duyệt (files/ho-so-may-pha-che.md): giọng ngắn, lịch
+// sự, xưng em — gọi anh, không "dạ/nha/ạ" cuối câu, không mời nước mặc định,
+// không tư vấn đầu tư (LIMITS), nhớ khách theo ID đăng nhập.
+// Toàn bộ câu trả lời đi qua MỘT hàm reply(ctx) duy nhất — sau này thay bằng
+// lời gọi API mô hình thì chỉ thay thân hàm này, client/server xung quanh giữ
+// nguyên.
+//
+// Cơ chế phiên (kế hoạch mục 9 + 10):
+// - 1 NPC — 1 người trò chuyện; người khác mở phiên -> lỗi 'busy'.
+// - Admin được cắt ngang phiên của người khác.
+// - Đóng bảng / đi xa -> "tạm rời" 60s: quay lại mở tiếp đúng phiên cũ.
+// - 2 phút không tương tác -> kết thúc (nhắc "còn đó không?" ở giây 90).
+// - 5 tin vô nghĩa LIÊN TIẾP -> kết thúc lịch sự + cooldown 5 phút với Mây.
+// - Trần phiên: 30 lượt hoặc 20 phút.
+// Trí nhớ theo username lưu ở data/npc-may-memory.json (cùng mẫu feedback.js;
+// mất khi Render reset đĩa — chấp nhận ở giai đoạn này).
+
+const fs = require('fs');
+const path = require('path');
+
+const DATA_DIR = path.join(__dirname, '..', 'data');
+const FILE = path.join(DATA_DIR, 'npc-may-memory.json');
+const MEM_MAX = 200;
+
+// Vị trí cố định của Mây: ngay trước quầy cafe, đối diện khách (khớp layout.js
+// và client/main.js). Server dùng để kiểm tra người mở phiên có đứng gần thật.
+const MAY_POS = { x: -17.55, z: 10.4 };
+const OPEN_MAX_DIST = 3.4; // client gợi ý ở 2.6m, server nới thêm chút cho trễ đồng bộ
+
+const IDLE_REMIND_MS = 90 * 1000;
+const IDLE_END_MS = 120 * 1000;
+const AWAY_MS = 60 * 1000;
+const SESSION_MAX_MS = 20 * 60 * 1000;
+const MAX_TURNS = 30;
+const NONSENSE_LIMIT = 5;
+const COOLDOWN_MS = 5 * 60 * 1000;
+
+/* ================= Trí nhớ khách (theo username) ================= */
+let memory = {};
+try {
+  const obj = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+  if (obj && typeof obj === 'object') memory = obj;
+} catch { /* chưa có file -> trí nhớ trống */ }
+
+function saveMemory() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const keys = Object.keys(memory);
+    if (keys.length > MEM_MAX) {
+      keys.sort((a, b) => String(memory[a].lastVisit || '').localeCompare(String(memory[b].lastVisit || '')));
+      for (const k of keys.slice(0, keys.length - MEM_MAX)) delete memory[k];
+    }
+    fs.writeFileSync(FILE, JSON.stringify(memory, null, 2));
+  } catch (e) {
+    console.warn('[npc-may] Không ghi được trí nhớ:', e.message);
+  }
+}
+
+function memOf(username) {
+  if (!memory[username]) memory[username] = { visits: 0, lastItem: '', lastTaste: '', lastVisit: '' };
+  return memory[username];
+}
+
+/* ================= Chuẩn hóa tiếng Việt để bắt ý ================= */
+function fold(s) {
+  return String(s || '').toLowerCase().normalize('NFD')
+    .replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd');
+}
+
+/* ================= Menu (ROLE — thuộc làu làu) ================= */
+const MENU = [
+  { name: 'Cafe đen đá', keys: ['cafe den da', 'cafe den', 'den da'] },
+  { name: 'Nâu đá', keys: ['cafe nau da', 'cafe nau', 'nau da', 'nau'] },
+  { name: 'Bạc xỉu', keys: ['bac xiu'] },
+  { name: 'Espresso', keys: ['espresso'] },
+  { name: 'Latte', keys: ['latte'] },
+  { name: 'Cappuccino', keys: ['cappuccino', 'capuccino'] },
+  { name: 'Trà đào', keys: ['tra dao'] },
+  { name: 'Trà chanh', keys: ['tra chanh'] },
+  { name: 'Sinh tố bơ', keys: ['sinh to bo'] },
+  { name: 'Cacao nóng', keys: ['cacao nong', 'cacao'] },
+  { name: 'Croissant', keys: ['banh croissant', 'croissant'] },
+  { name: 'Mousse chocolate', keys: ['mousse chocolate', 'mousse'] },
+  { name: 'Bánh mì que pate', keys: ['banh mi que pate', 'banh mi que', 'banh my que', 'pate'] },
+];
+const MENU_TEXT = 'Menu quầy em: đồ uống có cafe đen đá, nâu đá, bạc xỉu, espresso, latte, cappuccino, trà đào, trà chanh, sinh tố bơ, cacao nóng. Bánh có croissant, mousse chocolate, bánh mì que pate. Anh chọn món nào, em làm liền.';
+
+const TASTES = [
+  { key: 'it duong', label: 'ít đường' },
+  { key: 'khong duong', label: 'không đường' },
+  { key: 'it da', label: 'ít đá' },
+  { key: 'khong da', label: 'không đá' },
+  { key: 'them sua', label: 'thêm sữa' },
+  { key: 'nhieu sua', label: 'nhiều sữa' },
+];
+
+function findItem(f) {
+  const padded = ' ' + f + ' ';
+  let best = null, bestLen = 0;
+  for (const item of MENU) {
+    for (const k of item.keys) {
+      if (k.length > bestLen && padded.includes(' ' + k + ' ')) { best = item; bestLen = k.length; }
+    }
+  }
+  return best;
+}
+function findTaste(f) {
+  const padded = ' ' + f + ' ';
+  for (const t of TASTES) if (padded.includes(' ' + t.key + ' ')) return t.label;
+  return '';
+}
+
+/* ================= Bộ lọc tin vô nghĩa (rẻ, phía server) ================= */
+// Theo kế hoạch: ký tự rác/gõ loạn, trùng lặp nguyên văn tin trước, spam.
+// Từ đệm bình thường ("ừ", "ok"...) KHÔNG tính là vô nghĩa.
+const FILLER_OK = new Set(['u', 'um', 'ok', 'vâng', 'vang', 'e', 'oi', 'ha', 'hihi', 'hehe']);
+function isNonsense(text, prevFolded) {
+  const f = fold(text).trim();
+  if (!f) return true;
+  if (!/[a-z0-9]/.test(f)) return true; // toàn ký tự rác / emoji / dấu câu
+  if (FILLER_OK.has(f)) return false;
+  if (prevFolded && f === prevFolded) return true; // gửi trùng nguyên văn tin trước
+  if (/(.)\1{4,}/.test(f)) return true; // một ký tự lặp >= 5 lần: "zzzzzz", "aaaaa"
+  const letters = f.replace(/[^a-z]/g, '');
+  if (letters.length >= 5 && !/[aeiouy]/.test(letters)) return true; // gõ loạn toàn phụ âm
+  if (f.length <= 1) return true; // 1 ký tự lẻ không thuộc nhóm từ đệm
+  return false;
+}
+
+/* ================= Não kịch bản v1 =================
+   reply(ctx) -> { text, end?, item?, taste? }
+   ctx: { text (gốc), f (đã fold), name, mem, turns }
+   Đây là điểm thay thế duy nhất khi nâng lên API mô hình. */
+function greeting(mem, name) {
+  if (mem && mem.visits >= 2) {
+    if (mem.lastItem) {
+      const taste = mem.lastTaste ? ' ' + mem.lastTaste : '';
+      return `Anh ${name} quay lại rồi. Vẫn ${mem.lastItem}${taste} như cũ, hay hôm nay đổi món khác?`;
+    }
+    return `Anh ${name} quay lại rồi. Hôm nay uống gì?`;
+  }
+  return `Chào ${name}, lần đầu ghé quầy em thì phải. Em là Mây, pha chế ở quầy cafe này. Cần tỉnh táo thì đen đá, muốn nhẹ nhàng thì bạc xỉu.`;
+}
+
+const SMALL_TALK = [
+  'Em nghe đây. Chuyện ở quầy thì em rành, anh cứ nói.',
+  'Chuyện đó em chưa rõ lắm. Anh kể thêm cũng được, em nghe.',
+  'Ở quầy này mỗi ngày em gặp đủ chuyện vui. Anh hay ghé sảnh vào giờ nào nhất?',
+  'Em vừa tưới chậu cây ở quầy xong, nó mới ra thêm một lá mới. Anh có thích cây cối không?',
+];
+
+function reply(ctx) {
+  const { f, name, mem, turns } = ctx;
+  const has = (...words) => words.some((w) => f.includes(w));
+
+  // Tạm biệt -> kết thúc phiên tử tế
+  if (/\b(tam biet|bye|di day|ve day|di truoc day)\b/.test(f)) {
+    return { text: 'Anh đi cẩn thận. Khi nào rảnh ghé quầy em.', end: true };
+  }
+
+  // Gọi món có trong menu -> xác nhận + ghi nhớ (kèm khẩu vị nếu có)
+  const item = findItem(f);
+  if (item) {
+    const taste = findTaste(f);
+    const same = mem && mem.lastItem === item.name && (!taste || mem.lastTaste === taste);
+    const text = same
+      ? `${item.name}${taste ? ' ' + taste : ''} — vẫn như cũ. Để em làm liền.`
+      : `${item.name}${taste ? ' ' + taste : ''}, có ngay. Anh ngồi đợi em một chút.`;
+    return { text, item: item.name, taste, serve: true };
+  }
+
+  // Hỏi món tủ / gợi ý
+  if (has('goi y', 'mon nao ngon', 'ngon nhat', 'dac biet nhat')) {
+    const h = new Date().getHours();
+    if (h < 11) return { text: 'Buổi sáng anh thử cafe đen đá cho tỉnh táo. Khách quen của em hay gọi món đó nhất vào giờ này.' };
+    if (h < 18) return { text: 'Giờ này bạc xỉu là hợp — nhẹ mà vẫn có vị cafe. Anh thử một ly xem.' };
+    return { text: 'Tối rồi, anh thử cacao nóng cho nhẹ nhàng. Cafe giờ này uống vào khó ngủ.' };
+  }
+
+  // Xem menu
+  if (has('menu', 'thuc don', 'co nhung mon nao', 'co mon gi', 'ban nhung gi')) {
+    return { text: MENU_TEXT };
+  }
+
+  // Có động từ gọi món mà không khớp món nào -> ngoài menu / chưa rõ món
+  if (/\b(cho|lay|goi|them|order)\b/.test(f) || /\b(mot|1|hai|2)\s+(ly|cai|phan|o)\b/.test(f)) {
+    const rest = f.replace(/\b(cho|lay|goi|them|order|anh|em|minh|chi|mot|hai|ly|cai|phan|o|di|voi|nhe|nha)\b/g, ' ').trim();
+    if (rest.length > 2) {
+      return { text: 'Món đó quầy em không có. Anh xem menu rồi chọn món khác, em làm liền.' };
+    }
+    return { text: 'Anh muốn gọi món nào? Anh nói tên món trong menu, em làm ngay.' };
+  }
+
+  // Khách đang buồn / vừa thua -> an ủi chín chắn, KHÔNG mời nước mặc định
+  if (has('thua', 'chay tai khoan', 'chay het', 'mat het', 'cat lo', 'tiec qua')) {
+    return { text: 'Vậy thì nghỉ tí đi anh. Đừng cố quá mà không suy nghĩ thấu đáo.' };
+  }
+  if (has('buon', 'chan qua', 'met qua', 'ap luc', 'stress', 'do het ca', 'toang')) {
+    return { text: 'Em không theo dõi mấy cái đó nên không hiểu hết, mà thấy anh không vui là em biết rồi. Mình nghỉ một lúc đi anh.' };
+  }
+
+  // Hỏi chuyện đầu tư / giá -> né đúng LIMITS
+  if (has('hoc trade', 'day anh trade', 'hoc dau tu', 'ru anh dau tu')) {
+    return { text: 'Em có nghe mọi người nói qua, mà thấy không hợp với mình nên thôi. Em hợp với cafe hơn.' };
+  }
+  if (has('gia vang', 'gia btc', 'gia eur', 'xau', 'btc', 'bitcoin', 'coin', 'chung khoan', 'stock',
+    'chi bao', 'elliott', 'ichimoku', 'phan tich', 'du doan', 'vao lenh', 'long hay short',
+    'mua hay ban', 'len hay xuong', 'dau tu', 'lenh')) {
+    return { text: 'Mấy chuyện đó em không rành. Anh xem màn hình lớn ở sân khấu, hoặc hỏi mấy anh pro trong sảnh sẽ chắc hơn.' };
+  }
+
+  // Hỏi về đời tư của Mây — chỉ trong danh sách IDENTITY cho phép
+  if (has('nha o dau', 'que o dau', 'que em', 'nha em o')) {
+    return { text: 'Cái đó em xin giữ riêng. Mình nói chuyện cafe thì vui hơn.' };
+  }
+  if (has('nguoi yeu', 'ban trai', 'co chong', 'lay chong')) {
+    return { text: 'Em có người yêu rồi, còn chuyện xa hơn thì chưa tính.' };
+  }
+  if (has('chi em', 'gia dinh', 'bo me', 'anh chi em')) {
+    return { text: 'Nhà em có hai chị em, em là chị. Em gái em đang học năm nhất đại học. Bố mẹ em vẫn đi làm — một người kinh doanh, một người làm văn phòng.' };
+  }
+  if (has('hoc gi', 'tot nghiep', 'hoc truong', 'nganh gi', 'hoc nganh')) {
+    return { text: 'Em tốt nghiệp Quản trị Kinh doanh. Ra trường em làm pha chế, thấy hợp nên theo tới giờ.' };
+  }
+  if (has('bao nhieu tuoi', 'may tuoi', 'tuoi')) {
+    return { text: 'Em 26 tuổi.' };
+  }
+  if (has('ten gi', 'em ten', 'ten la gi')) {
+    return { text: 'Em là Mây, pha chế ở quầy cafe này.' };
+  }
+  if (has('uoc mo', 'du dinh', 'sau nay', 'tuong lai')) {
+    return { text: 'Em dành dụm để sau này mở một quán cafe nhỏ của riêng mình. Còn bây giờ em lo tốt cho quầy này đã.' };
+  }
+  if (has('thich gi', 'so thich')) {
+    return { text: 'Em thích pha món mới, được khách khen đồ uống, với chăm chậu cây nhỏ ở quầy.' };
+  }
+
+  // Chủ sảnh / AI — trả lời thẳng, ngắn
+  if (has('nomikk', 'chu sanh', 'ai tao ra sanh', 'ai lam ra sanh', 'admin la ai')) {
+    return { text: 'Anh nomikk là chủ sảnh này.' };
+  }
+  if (/(co phai|phai khong).{0,12}\b(ai|robot)\b/.test(f) || /\b(em|may) la (ai|robot)\b/.test(f)
+    || has('nguoi that hay la ai', 'la nguoi that khong', 'co phai robot')) {
+    return { text: 'Em là AI của sảnh này. Nhưng cafe thì em pha đàng hoàng.' };
+  }
+
+  // Chỉ đường trong sảnh (theo WORLD)
+  if (has('ke sach', 'doc sach', 'sach o dau')) {
+    return { text: 'Kệ sách ở khu lounge phía đông, cạnh mấy ghế sofa. Anh tới gần kệ rồi bấm E là mở xem được.' };
+  }
+  if (has('kho dung cu', 'kho o dau', 'dung cu')) {
+    return { text: 'Kho dụng cụ áp tường phía tây, gần sân khấu. Đó là chỗ nhân viên lấy đồ làm việc, khách ít khi cần tới.' };
+  }
+  if (has('man hinh', 'san khau', 'bieu do', 'xem chart', 'xem gia o dau')) {
+    return { text: 'Sân khấu ở phía trước sảnh, ba màn hình lớn treo ở đó: vàng, EURUSD với Bitcoin, đều là nến 15 phút. Anh ra khu ghế họp ngồi xem là rõ nhất.' };
+  }
+  if (has('lounge', 'sofa', 'nghi ngoi', 'thu gian', 'ngoi nghi')) {
+    return { text: 'Khu lounge ở phía đông sảnh, có bàn dài với sofa. Ngồi nghỉ ở đó thoải mái, cạnh đó là kệ sách.' };
+  }
+  if (has('ghe ngoi', 'khu hop', 'ngoi o dau', 'cho ngoi')) {
+    return { text: 'Khu họp ở giữa sảnh, ghế xếp hàng hướng về sân khấu. Anh tới gần ghế rồi bấm E là ngồi được.' };
+  }
+  if (has('quay cafe', 'quay o dau', 'ca phe o dau', 'cafe o dau')) {
+    return { text: 'Quầy cafe ở ngay đây, phía tây sảnh. Em đứng trước quầy, anh cần gì cứ gọi.' };
+  }
+  if (has('o dau', 'cho nao', 'duong nao', 'chi duong', 'gioi thieu sanh', 'sanh co gi', 'lan dau toi sanh')) {
+    return { text: 'Sảnh này dễ đi lắm: sân khấu với màn hình lớn ở phía trước, khu họp ở giữa, quầy cafe phía tây, lounge với kệ sách phía đông. Anh muốn tới chỗ nào, em chỉ kỹ hơn.' };
+  }
+
+  // Chào hỏi / cảm ơn / khen
+  if (/^(xin chao|chao|hello|hi|alo|hey)\b/.test(f)) {
+    if (mem && mem.lastItem) return { text: `Chào anh ${name}. Vẫn ${mem.lastItem} như cũ, hay hôm nay đổi món?` };
+    return { text: `Chào anh ${name}. Hôm nay uống gì?` };
+  }
+  if (has('cam on', 'thanks', 'thank')) {
+    return { text: 'Không có gì. Anh cần gì thêm cứ gọi em.' };
+  }
+  if (has('ngon', 'pha kheo', 'kheo tay')) {
+    return { text: 'Anh khen là em vui rồi. Lần sau ghé, em pha y như vậy.' };
+  }
+
+  // Mặc định: chém gió nhẹ, đúng giọng — xoay vòng theo lượt
+  return { text: SMALL_TALK[Math.abs(turns) % SMALL_TALK.length] };
+}
+
+/* ================= Quản lý phiên ================= */
+function createMay(hooks) {
+  let session = null; // { sessionId, username, name, role, turns, startedAt, lastActiveAt, awayUntil, nonsenseStreak, lastFolded, reminded, jokedSpam, pending, history: [] }
+  const cooldowns = new Map(); // username -> mốc hết cooldown
+
+  const status = () => ({ busy: !!session, withName: session ? session.name : null });
+  const broadcastStatus = () => hooks.broadcast('npc:status', status());
+
+  function pushHistory(s, from, text) {
+    s.history.push({ from, text, ts: Date.now() });
+    if (s.history.length > 60) s.history.splice(0, s.history.length - 60);
+  }
+
+  function endSession(reason, opts = {}) {
+    if (!session) return;
+    const s = session;
+    session = null;
+    if (reason === 'nonsense') cooldowns.set(s.username, Date.now() + COOLDOWN_MS);
+    if (!opts.silent) {
+      try { hooks.send(s.sessionId, 'npc:closed', { reason, text: opts.text || '' }); } catch { /* client đã rời */ }
+    }
+    broadcastStatus();
+  }
+
+  function deliver(s, payload) {
+    // Trễ 0.5–1.1s cho giống người đang trả lời; phiên đóng giữa chừng thì bỏ.
+    s.pending = true;
+    setTimeout(() => {
+      if (session !== s) return;
+      s.pending = false;
+      pushHistory(s, 'may', payload.text);
+      try { hooks.send(s.sessionId, 'npc:reply', payload); } catch { /* bỏ qua */ }
+    }, 500 + Math.random() * 600);
+  }
+
+  function open({ sessionId, username, displayName, role }) {
+    const now = Date.now();
+    if (cooldowns.get(username) > now) {
+      hooks.send(sessionId, 'npc:error', { code: 'cooldown', msg: 'Mình vừa nói chuyện xong, anh cho em nghỉ một chút rồi quay lại sau.' });
+      return false;
+    }
+    if (session) {
+      if (session.sessionId === sessionId || session.username === username) {
+        // Resume: quay lại trong 60s tạm rời (hoặc bấm mở lại) -> tiếp phiên cũ
+        session.sessionId = sessionId;
+        session.awayUntil = 0;
+        session.lastActiveAt = now;
+        hooks.send(sessionId, 'npc:opened', { resumed: true, greeting: '', history: session.history });
+        return true;
+      }
+      if (role === 'admin') {
+        // Admin cắt ngang: đóng phiên hiện tại kèm lời nhắn, mở phiên mới
+        const old = session;
+        try { hooks.send(old.sessionId, 'npc:reply', { text: 'Em xin phép ngắt một chút, anh nomikk đang cần gặp em. Anh ghé lại sau.', kind: 'system' }); } catch { /* bỏ qua */ }
+        endSession('admin');
+      } else {
+        hooks.send(sessionId, 'npc:error', { code: 'busy', msg: 'Mây đang trò chuyện với người khác' });
+        return false;
+      }
+    }
+    const mem = memOf(username);
+    mem.visits += 1;
+    mem.lastVisit = new Date().toISOString();
+    saveMemory();
+    const greet = greeting(mem, displayName);
+    session = {
+      sessionId, username, name: displayName, role,
+      turns: 0, startedAt: now, lastActiveAt: now, awayUntil: 0,
+      nonsenseStreak: 0, lastFolded: '', reminded: false, jokedSpam: false, pending: false,
+      history: [],
+    };
+    pushHistory(session, 'may', greet);
+    hooks.send(sessionId, 'npc:opened', { resumed: false, greeting: greet, history: session.history });
+    broadcastStatus();
+    return true;
+  }
+
+  function say(sessionId, rawText) {
+    if (!session || session.sessionId !== sessionId) {
+      hooks.send(sessionId, 'npc:error', { code: 'no-session', msg: 'Chưa mở phiên nói chuyện với Mây' });
+      return;
+    }
+    const s = session;
+    const text = String(rawText || '').trim().slice(0, 300);
+    if (!text || s.pending) return;
+    s.awayUntil = 0;
+    s.lastActiveAt = Date.now();
+    s.reminded = false;
+    s.turns += 1;
+    pushHistory(s, 'player', text);
+
+    if (s.turns > MAX_TURNS) {
+      deliver(s, { text: 'Mình nói chuyện khá lâu rồi, em phải quay lại việc ở quầy. Khi khác anh ghé tiếp.', kind: 'system' });
+      const ref = s;
+      setTimeout(() => { if (session === ref) endSession('cap'); }, 1300);
+      return;
+    }
+
+    const f = fold(text);
+    if (isNonsense(text, s.lastFolded)) {
+      s.nonsenseStreak += 1;
+      if (s.nonsenseStreak >= NONSENSE_LIMIT) {
+        deliver(s, { text: 'Em phải quay lại việc ở quầy rồi. Khi nào cần, anh ghé lại nói chuyện tiếp.', kind: 'system' });
+        const ref = s;
+        setTimeout(() => { if (session === ref) endSession('nonsense'); }, 1300);
+        return;
+      }
+      if (!s.jokedSpam) {
+        s.jokedSpam = true;
+        deliver(s, { text: 'Mình nói ngắn gọn thôi anh — nói nhiều anh admin tốn tiền đó. Anh cần gì ở quầy, cứ nói thẳng với em.' });
+      } else if (s.nonsenseStreak % 2 === 0) {
+        deliver(s, { text: 'Em chưa hiểu ý anh. Mình quay lại chuyện quầy — anh gọi món hay cần em chỉ đường trong sảnh?' });
+      } else {
+        deliver(s, { text: 'Câu đó em chịu. Anh nói cách khác thử xem.' });
+      }
+      s.lastFolded = f;
+      return;
+    }
+    s.nonsenseStreak = 0;
+    s.lastFolded = f;
+
+    const mem = memOf(s.username);
+    const r = reply({ text, f, name: s.name, mem, turns: s.turns });
+    if (r.item) {
+      mem.lastItem = r.item;
+      mem.lastTaste = r.taste || '';
+      mem.lastVisit = new Date().toISOString();
+      saveMemory();
+    }
+    deliver(s, { text: r.text, serve: !!r.serve });
+    if (r.end) {
+      const ref = s;
+      setTimeout(() => { if (session === ref) endSession('bye'); }, 1300);
+    }
+  }
+
+  function away(sessionId) {
+    if (session && session.sessionId === sessionId && !session.awayUntil) {
+      session.awayUntil = Date.now() + AWAY_MS;
+    }
+  }
+
+  function end(sessionId) {
+    if (session && session.sessionId === sessionId) endSession('self');
+  }
+
+  function onLeave(sessionId) {
+    if (session && session.sessionId === sessionId) endSession('leave', { silent: true });
+  }
+
+  // Gọi mỗi giây từ hallRoom.
+  function tick(now) {
+    if (!session) return;
+    const s = session;
+    if (s.awayUntil) {
+      if (now > s.awayUntil) endSession('away');
+      return;
+    }
+    if (now - s.startedAt > SESSION_MAX_MS) {
+      try { hooks.send(s.sessionId, 'npc:reply', { text: 'Mình nói chuyện khá lâu rồi, em phải quay lại việc ở quầy. Khi khác anh ghé tiếp.', kind: 'system' }); } catch { /* bỏ qua */ }
+      endSession('cap');
+      return;
+    }
+    const idle = now - s.lastActiveAt;
+    if (idle > IDLE_END_MS) {
+      try { hooks.send(s.sessionId, 'npc:reply', { text: 'Chắc anh đang bận. Em đóng phiên ở đây, khi nào rảnh mình nói chuyện tiếp.', kind: 'system' }); } catch { /* bỏ qua */ }
+      endSession('idle');
+    } else if (idle > IDLE_REMIND_MS && !s.reminded) {
+      s.reminded = true;
+      try { hooks.send(s.sessionId, 'npc:reply', { text: 'Anh còn đó không? Em vẫn ở quầy, cần gì cứ nói em.', kind: 'remind' }); } catch { /* bỏ qua */ }
+    }
+  }
+
+  return { open, say, away, end, onLeave, tick, status, POS: MAY_POS };
+}
+
+module.exports = { createMay, reply, greeting, isNonsense, fold, MAY_POS };

@@ -34,6 +34,11 @@ const faceYaw = (dx, dz) => Math.atan2(-dx, -dz);
 // bản Single). NPC quay mặt vào kho (yaw π/2) khi lấy/cất.
 const CLOSET = { x: -17.55, z: -13.8, doorX: -17.55, doorZ: -13.8 };
 
+// NPC Mây (pha chế): đứng TĨNH ngay trước quầy cafe (quầy ở x≈-18.85, mặt
+// trước hướng +x), đối diện khách tới quầy. Client dựng avatar tại đúng điểm
+// này; server dùng để kiểm tra khoảng cách khi mở phiên trò chuyện.
+const MAY = { x: -17.55, z: 10.4 };
+
 // 3 bàn ăn tròn khu cà phê (phía tây) — bản Single.
 const DINING_TABLES = [
   { x: -14, z: 5.2 },
@@ -143,6 +148,6 @@ const FLOOR_ZONES = [
 ];
 
 module.exports = {
-  HALL, CLOSET, STOOLS, WINDOW_SPOTS, PLANT_SPOTS, TABLE_SPOTS, DINING_SPOTS,
+  HALL, CLOSET, MAY, STOOLS, WINDOW_SPOTS, PLANT_SPOTS, TABLE_SPOTS, DINING_SPOTS,
   CHAIR_SPOTS, STOOL_SPOTS, FLOOR_ZONES, floorYAt: groundHeight,
 };

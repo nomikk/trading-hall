@@ -88,6 +88,18 @@ setTimeout(function () {
       <button type="submit" id="chat-send" aria-label="Gửi tin nhắn chat">➤</button>
     </form>
   </section>
+  <section id="npc-panel" style="display:none" aria-label="Nói chuyện với Mây">
+    <div class="chat-head">
+      <span class="chat-title">☕ Mây — Quầy cafe</span>
+      <span id="npc-status"></span>
+      <button type="button" id="npc-close">Đóng</button>
+    </div>
+    <div id="npc-list" role="log" aria-label="Hội thoại với Mây"></div>
+    <form id="npc-form">
+      <input id="npc-input" type="text" placeholder="Nói với Mây…" maxlength="300" autocomplete="off" aria-label="Nội dung nói với Mây">
+      <button type="submit" id="npc-send" aria-label="Gửi tin cho Mây">➤</button>
+    </form>
+  </section>
   <div id="joystick" style="display:none"><div id="joy-knob"></div></div>
   <div id="hint">WASD/di chuyển • Kéo chuột để xoay camera • E để tương tác (ngồi, kệ sách, kho dụng cụ)</div>
 

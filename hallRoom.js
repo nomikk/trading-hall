@@ -9,7 +9,8 @@ const { Room, ServerError } = require('colyseus');
 const { Schema, MapSchema, ArraySchema, defineTypes } = require('@colyseus/schema');
 const { Feed } = require('./feed');
 const { createNpcs } = require('./npcSim');
-const { HALL } = require('./layout');
+const { HALL, MAY } = require('./layout');
+const { createMay } = require('./npcMay');
 const accounts = require('./accounts');
 
 class Player extends Schema {}
@@ -76,6 +77,16 @@ class HallRoom extends Room {
     // Chat: giữ 50 tin gần nhất trong RAM, gửi lại cho người vừa join.
     this.chatLog = [];
 
+    // NPC Mây (quầy cafe): module hội thoại riêng giữ trạng thái phiên 1-1,
+    // khóa/bận, trí nhớ khách. Room chỉ chuyển tiếp message + tick 1s.
+    this.may = createMay({
+      send: (sessionId, type, payload) => {
+        const c = this.clients.find((cl) => cl.sessionId === sessionId);
+        if (c) { try { c.send(type, payload); } catch { /* client đã rời */ } }
+      },
+      broadcast: (type, payload) => this.broadcast(type, payload),
+    });
+
     this.feed = new Feed();
     this.feed.init();
 
@@ -114,6 +125,7 @@ class HallRoom extends Room {
         floating += pos.pnl;
       }
       this.state.equity = this.state.balance + floating;
+      this.may.tick(Date.now());
       this._tickCount++;
       if (this._tickCount % 5 === 0 && this.feed.ready) {
         this.broadcast('candles', { candles: this.feed.snapshot(), status: this.feed.status });
@@ -189,6 +201,26 @@ class HallRoom extends Room {
       if (this.chatLog.length > 50) this.chatLog.splice(0, this.chatLog.length - 50);
       this.broadcast('chat', msg);
     });
+
+    // --- Trò chuyện 1-1 với NPC Mây (quầy cafe) ---
+    // Mở phiên: phải đứng gần quầy thật (server tự kiểm tra theo state vị trí,
+    // không tin client). Danh tính lấy từ tài khoản — client không tự khai.
+    this.onMessage('npc:open', (client) => {
+      const p = this.state.players.get(client.sessionId);
+      const username = this.sessionUser.get(client.sessionId);
+      if (!p || !username) return;
+      const d = Math.hypot(p.x - MAY.x, p.z - MAY.z);
+      if (d > 3.4) {
+        return client.send('npc:error', { code: 'far', msg: 'Tới gần quầy cafe mới nói chuyện với Mây được' });
+      }
+      this.may.open({ sessionId: client.sessionId, username, displayName: p.name, role: p.role });
+    });
+    this.onMessage('npc:say', (client, data) => {
+      this.may.say(client.sessionId, data && typeof data.text === 'string' ? data.text : '');
+    });
+    // Đóng bảng / đi xa: phiên vào "tạm rời" 60s (xem npcMay.js).
+    this.onMessage('npc:away', (client) => this.may.away(client.sessionId));
+    this.onMessage('npc:end', (client) => this.may.end(client.sessionId));
   }
 
   // Bắt buộc đăng nhập: client phải gửi options.token lấy từ POST /login.
@@ -225,7 +257,10 @@ class HallRoom extends Room {
     // Gửi trễ 150ms: colyseus.js bỏ qua message tới trước khi client kịp
     // đăng ký onMessage (chỉ resolve join xong mới đăng ký được).
     setTimeout(() => {
-      try { client.send('chatHistory', { messages: this.chatLog }); } catch { /* client đã rời */ }
+      try {
+        client.send('chatHistory', { messages: this.chatLog });
+        client.send('npc:status', this.may.status());
+      } catch { /* client đã rời */ }
     }, 150);
     console.log(`[hall] ${p.name} (${p.role}) vào sảnh (${this.clients.length}/20)`);
   }
@@ -234,6 +269,7 @@ class HallRoom extends Room {
     const p = this.state.players.get(client.sessionId);
     this.state.players.delete(client.sessionId);
     this.proSet.delete(client.sessionId);
+    this.may.onLeave(client.sessionId); // đang chat với Mây mà rời phòng -> nhả khóa phiên
     const username = this.sessionUser.get(client.sessionId);
     if (username) {
       this.sessionUser.delete(client.sessionId);

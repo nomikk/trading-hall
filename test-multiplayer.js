@@ -257,7 +257,80 @@ async function main() {
     check('Server 1 (env TRADING_ENABLED=1): state.tradingEnabled = true',
       roomB.state.tradingEnabled === true, `tradingEnabled=${roomB.state.tradingEnabled}`);
 
-    await roomA.leave(); await roomB.leave();
+    // --- NPC Mây: phiên trò chuyện 1-1 ở quầy cafe (npcMay.js) ---
+    const npcA = { opened: null, replies: [], errors: [] };
+    roomA.onMessage('npc:opened', (m) => { npcA.opened = m; });
+    roomA.onMessage('npc:reply', (m) => { npcA.replies.push(m); });
+    roomA.onMessage('npc:error', (m) => { npcA.errors.push(m); });
+    const npcB = { opened: null, errors: [] };
+    roomB.onMessage('npc:opened', (m) => { npcB.opened = m; });
+    roomB.onMessage('npc:error', (m) => { npcB.errors.push(m); });
+
+    // Chưa mở phiên mà gửi tin -> bị từ chối (no-session)
+    roomA.send('npc:say', { text: 'Chào em' });
+    const errNoSession = await waitFor(() => npcA.errors.find((e) => e.code === 'no-session'), 8000, 'npc:error no-session').catch(() => null);
+    check('Mây: gửi tin khi chưa mở phiên bị từ chối', !!errNoSession, errNoSession ? errNoSession.msg : '');
+
+    // A đang ở giữa sảnh (xa quầy) mở phiên -> bị từ chối vì xa (far)
+    roomA.send('move', { x: 0, y: 0, z: 8, rotY: 0, anim: 'idle', sitId: '' });
+    await sleep(400);
+    roomA.send('npc:open', {});
+    const errFar = await waitFor(() => npcA.errors.find((e) => e.code === 'far'), 8000, 'npc:error far').catch(() => null);
+    check('Mây: mở phiên từ xa quầy bị từ chối', !!errFar, errFar ? errFar.msg : '');
+
+    // A tới trước quầy -> mở phiên thành công, có câu chào
+    roomA.send('move', { x: -17.0, y: 0, z: 10.4, rotY: -1.2, anim: 'idle', sitId: '' });
+    await sleep(500);
+    roomA.send('npc:open', {});
+    const opened = await waitFor(() => npcA.opened, 8000, 'A mở phiên với Mây').catch(() => null);
+    check('Mây: mở phiên thành công + câu chào', !!opened && typeof opened.greeting === 'string' && opened.greeting.length > 10,
+      opened ? opened.greeting : 'không mở được');
+
+    // B tới quầy mở phiên trong lúc Mây bận với A -> bị khóa (busy)
+    roomB.send('move', { x: -16.8, y: 0, z: 9.0, rotY: -1.4, anim: 'idle', sitId: '' });
+    await sleep(500);
+    roomB.send('npc:open', {});
+    const errBusy = await waitFor(() => npcB.errors.find((e) => e.code === 'busy'), 8000, 'npc:error busy').catch(() => null);
+    check('Mây: người thứ hai bị khóa khi Mây đang bận', !!errBusy && !npcB.opened, errBusy ? errBusy.msg : '');
+
+    // A gọi món trong menu -> Mây xác nhận đúng món (và ghi nhớ món quen)
+    roomA.send('npc:say', { text: 'Cho anh một bạc xỉu ít đường' });
+    const repOrder = await waitFor(() => npcA.replies.find((r) => /bạc xỉu/i.test(r.text || '')), 8000, 'Mây xác nhận món').catch(() => null);
+    check('Mây: gọi bạc xỉu -> xác nhận đúng món', !!repOrder, repOrder ? repOrder.text : '');
+
+    // A hỏi giá vàng -> câu né đúng LIMITS ("không rành" + chỉ màn hình/pro)
+    roomA.send('npc:say', { text: 'Giá vàng hôm nay bao nhiêu em?' });
+    const repPrice = await waitFor(() => npcA.replies.find((r) => /không rành/.test(r.text || '')), 8000, 'Mây né câu hỏi giá').catch(() => null);
+    check('Mây: hỏi giá vàng -> né đúng mẫu LIMITS', !!repPrice && /màn hình|pro/.test(repPrice.text), repPrice ? repPrice.text : '');
+
+    // A gửi tin vô nghĩa -> Mây nhắc khéo bằng câu đùa admin (lần đầu)
+    roomA.send('npc:say', { text: 'zzzzzzzzzz' });
+    const repSpam = await waitFor(() => npcA.replies.find((r) => /admin/.test(r.text || '')), 8000, 'Mây nhắc spam').catch(() => null);
+    check('Mây: tin vô nghĩa -> nhắc khéo (câu đùa admin tốn tiền)', !!repSpam, repSpam ? repSpam.text : '');
+
+    // A đóng bảng (tạm rời 60s): B vẫn bị khóa; A quay lại -> resume phiên cũ
+    roomA.send('npc:away', {});
+    await sleep(400);
+    npcB.errors.length = 0;
+    roomB.send('npc:open', {});
+    const errBusy2 = await waitFor(() => npcB.errors.find((e) => e.code === 'busy'), 8000, 'npc:error busy khi A tạm rời').catch(() => null);
+    check('Mây: A tạm rời — B vẫn bị khóa', !!errBusy2, errBusy2 ? errBusy2.msg : '');
+    npcA.opened = null;
+    roomA.send('npc:open', {});
+    const resumed = await waitFor(() => npcA.opened, 8000, 'A resume phiên với Mây').catch(() => null);
+    check('Mây: A quay lại trong 60s -> resume đúng phiên cũ', !!resumed && resumed.resumed === true && (resumed.history || []).length >= 3,
+      resumed ? `history=${(resumed.history || []).length} tin` : 'không resume được');
+
+    // A rời phòng -> phiên tự đóng, B mở phiên được
+    await roomA.leave();
+    await sleep(600);
+    roomB.send('npc:open', {});
+    const openedB = await waitFor(() => npcB.opened, 8000, 'B mở phiên sau khi A rời phòng').catch(() => null);
+    check('Mây: A rời phòng -> B mở phiên được', !!openedB && typeof openedB.greeting === 'string' && openedB.greeting.length > 10,
+      openedB ? openedB.greeting : 'không mở được');
+    if (openedB) { roomB.send('npc:end', {}); await sleep(300); }
+
+    await roomB.leave();
 
     // --- Server 2: KHÔNG bật TRADING_ENABLED -> giao dịch tạm tắt ---
     const PORT2 = 2578;

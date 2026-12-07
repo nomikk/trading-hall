@@ -95,6 +95,9 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPrefere
 renderer.physicallyCorrectLights = true; // khớp hành vi ánh sáng của three bản mới (r147 mặc định legacy)
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
+// Anisotropy tối đa (kẹp 8 cho hiệu năng mobile): áp cho các texture lớn bị
+// nhìn xiên (sàn, màn hình, menu, banner, tranh núi) để hết mờ ở góc xa.
+const MAX_ANISO = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 renderer.outputEncoding = THREE.sRGBEncoding; // r147: tương đương outputColorSpace SRGB của bản Single
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.38;
@@ -338,32 +341,34 @@ blobCanvas.width = 128; blobCanvas.height = 128;
 const blobTex = new THREE.CanvasTexture(blobCanvas);
 
 /* ============ Dựng sảnh (port nguyên xi từ Hall3D.tsx) ============ */
-// ---- Sàn gỗ sồi hun khói (texture ván gỗ vẽ 1 lần) ----
+// ---- Sàn gỗ sồi hun khói (texture ván gỗ vẽ 1 lần, canvas 512 cho nét) ----
 {
+  const FS = 512;
   const fc = document.createElement('canvas');
-  fc.width = 256; fc.height = 256;
+  fc.width = FS; fc.height = FS;
   const fg = fc.getContext('2d');
-  fg.fillStyle = '#7d5c39'; fg.fillRect(0, 0, 256, 256);
+  fg.fillStyle = '#7d5c39'; fg.fillRect(0, 0, FS, FS);
   const rows = 4;
   for (let r = 0; r < rows; r++) {
-    const y = (r * 256) / rows;
+    const y = (r * FS) / rows;
     fg.fillStyle = r % 2 === 0 ? '#86643e' : '#77572f';
-    fg.fillRect(0, y, 256, 256 / rows - 2);
+    fg.fillRect(0, y, FS, FS / rows - 2);
     fg.strokeStyle = 'rgba(46,30,14,0.55)'; fg.lineWidth = 2;
-    fg.strokeRect(0, y, 256, 256 / rows);
+    fg.strokeRect(0, y, FS, FS / rows);
     fg.strokeStyle = 'rgba(60,40,18,0.25)'; fg.lineWidth = 1;
     for (let i = 0; i < 5; i++) {
-      const gy = y + 8 + ((r * 37 + i * 13) % 48);
-      fg.beginPath(); fg.moveTo(6, gy); fg.bezierCurveTo(80, gy + 3, 170, gy - 3, 250, gy + 2); fg.stroke();
+      const gy = y + 8 + ((r * 37 + i * 13) % 96);
+      fg.beginPath(); fg.moveTo(6, gy); fg.bezierCurveTo(160, gy + 3, 340, gy - 3, FS - 6, gy + 2); fg.stroke();
     }
-    const seamX = ((r * 97) % 200) + 28;
+    const seamX = ((r * 197) % 400) + 28;
     fg.strokeStyle = 'rgba(46,30,14,0.5)'; fg.lineWidth = 2;
-    fg.beginPath(); fg.moveTo(seamX, y); fg.lineTo(seamX, y + 256 / rows); fg.stroke();
+    fg.beginPath(); fg.moveTo(seamX, y); fg.lineTo(seamX, y + FS / rows); fg.stroke();
   }
   const floorTex = new THREE.CanvasTexture(fc);
   floorTex.wrapS = THREE.RepeatWrapping; floorTex.wrapT = THREE.RepeatWrapping;
   floorTex.repeat.set(13, 12);
   floorTex.encoding = THREE.sRGBEncoding;
+  floorTex.anisotropy = MAX_ANISO;
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(41, 37), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.95 }));
   floor.rotation.x = -Math.PI / 2;
   scene.add(floor);
@@ -379,6 +384,7 @@ const blobTex = new THREE.CanvasTexture(blobCanvas);
 const wallMat = gradMat(COL.creamTop, COL.creamBottom, 0.95);
 const mountainTex = new THREE.CanvasTexture(makeMountainCanvas());
 mountainTex.encoding = THREE.sRGBEncoding;
+mountainTex.anisotropy = MAX_ANISO;
 const viewMat = new THREE.MeshBasicMaterial({ map: mountainTex });
 const frameMat2 = mat(0xd9d0bd, 0.5, 0.3);
 const curtainMat = mat(0x8a3049, 0.95);
@@ -529,6 +535,7 @@ box(STAGE.x * 2, STAGE.h, STAGE.zMax - STAGE.zMin, gradMat(COL.walnutTop, COL.wa
   drawBanner(bannerCanvas.getContext('2d'), '');
   const bannerTex = new THREE.CanvasTexture(bannerCanvas);
   bannerTex.encoding = THREE.sRGBEncoding;
+  bannerTex.anisotropy = MAX_ANISO;
   const banner = new THREE.Mesh(new THREE.PlaneGeometry(16, 2.0), new THREE.MeshBasicMaterial({ map: bannerTex }));
   banner.position.set(0, 10.15, -17.95);
   scene.add(banner);
@@ -539,9 +546,10 @@ box(STAGE.x * 2, STAGE.h, STAGE.zMax - STAGE.zMin, gradMat(COL.walnutTop, COL.wa
     const frame = new THREE.Mesh(new THREE.BoxGeometry(11.6, 6.6, 0.3), screenFrameMat);
     group.add(frame);
     const c = document.createElement('canvas');
-    c.width = 1024; c.height = 576;
+    c.width = 2048; c.height = 1152; // canvas 2x cho màn 11.6m: chữ/nến nét hẳn
     const tex = new THREE.CanvasTexture(c);
     tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = MAX_ANISO;
     const screen = new THREE.Mesh(new THREE.PlaneGeometry(11.2, 6.2), new THREE.MeshBasicMaterial({ map: tex }));
     screen.position.z = 0.17;
     group.add(screen);
@@ -641,6 +649,7 @@ box(STAGE.x * 2, STAGE.h, STAGE.zMax - STAGE.zMin, gradMat(COL.walnutTop, COL.wa
   // Bảng menu nằm giữa dải tường trống giữa 2 cửa sổ z=3 và z=12 (không bị rèm che)
   const menuTex = new THREE.CanvasTexture(makeMenuCanvas());
   menuTex.encoding = THREE.sRGBEncoding;
+  menuTex.anisotropy = MAX_ANISO;
   const menu = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 2.125), new THREE.MeshBasicMaterial({ map: menuTex }));
   menu.position.set(-19.44, 3.6, 7.5);
   menu.rotation.y = Math.PI / 2;
@@ -749,6 +758,7 @@ box(STAGE.x * 2, STAGE.h, STAGE.zMax - STAGE.zMin, gradMat(COL.walnutTop, COL.wa
   const woodMat = mat(0x7a5c3d, 0.7);
   const noticeTex = new THREE.CanvasTexture(makeNoticeCanvas());
   noticeTex.encoding = THREE.sRGBEncoding;
+  noticeTex.anisotropy = MAX_ANISO;
   box(4.9, 2.9, 0.12, woodMat, -14.6, 3.55, 17.92);
   const notice = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 2.65), new THREE.MeshBasicMaterial({ map: noticeTex }));
   notice.position.set(-14.6, 3.55, 17.85);
@@ -863,6 +873,9 @@ function drawChart(sym, candles, price, positions) {
   const scr = screens[sym];
   if (!scr) return;
   const { ctx, tex } = scr;
+  // Canvas vật lý 2048x1152, vẽ theo hệ tọa độ logic 1024x576 nhờ setTransform
+  // (mọi kích thước chữ/tọa độ cũ giữ nguyên, chỉ nét hơn).
+  ctx.setTransform(scr.canvas.width / 1024, 0, 0, scr.canvas.width / 1024, 0);
   const W = 1024, H = 576;
   ctx.fillStyle = '#10151c'; ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = '#e8e2d4'; ctx.font = 'bold 34px sans-serif';
@@ -909,12 +922,13 @@ function drawChart(sym, candles, price, positions) {
 
 /* ============ Avatar (port AVATAR_STANDARD + đồng phục NPC của bản Single) ============ */
 // Model quay mặt về -z khi rotation.y = 0 (mũ có vành phía -z).
-function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor = null }) {
+function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor = null, barista = false }) {
   const g = new THREE.Group();
   const skin = mat(AV.colors.skin, 0.6);
-  const shirt = uniform ? mat(0x2f4256, 0.85) : mat(AV.colors.shirt, 0.9); // NPC: áo navy trầm
-  const pants = uniform ? mat(0x33322e, 0.9) : mat(AV.colors.pants, 0.9);
-  const capM = uniform ? mat(0xb07f2a, 0.6) : mat(AV.colors.cap, 0.65); // NPC: mũ vàng đồng
+  // Pha chế (Mây): áo kem + tạp dề nâu của quầy cafe; nhân viên: áo navy trầm.
+  const shirt = barista ? mat(0xf0e6d2, 0.9) : (uniform ? mat(0x2f4256, 0.85) : mat(AV.colors.shirt, 0.9));
+  const pants = barista ? mat(0x4c463c, 0.9) : (uniform ? mat(0x33322e, 0.9) : mat(AV.colors.pants, 0.9));
+  const capM = barista ? mat(0x74513a, 0.65) : (uniform ? mat(0xb07f2a, 0.6) : mat(AV.colors.cap, 0.65));
   const shoeM = uniform ? mat(0x2c2119, 0.6) : mat(AV.colors.shoes, 0.6);
   const legL = new THREE.Mesh(new THREE.BoxGeometry(0.24, AV.legHeight, 0.26), pants);
   legL.position.set(-0.16, AV.legHeight / 2, 0);
@@ -934,6 +948,16 @@ function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor =
     badge = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.09, 0.02), mat(0xf4f1ea, 0.5));
     badge.position.set(0.15, AV.bodyY + 0.22, -AV.bodyRadius - 0.005);
   }
+  if (barista) {
+    // Đồng phục TÔ LÊN khối thân (chốt với Diego): tạp dề là một mảng cong ôm
+    // sát mặt trước của thân (bán kính chỉ hơn thân 0.015) — nhìn như vẽ thẳng
+    // lên người, không phải lớp áo rời. Mặt trước model là -z -> theta quanh π.
+    apron = new THREE.Mesh(
+      new THREE.CylinderGeometry(AV.bodyRadius + 0.015, AV.bodyRadius + 0.015, 0.66, 12, 1, true, Math.PI - 0.78, 1.56),
+      mat(0x74513a, 0.9),
+    );
+    apron.position.set(0, AV.bodyY - 0.07, 0);
+  }
   const armL = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.42, 4, 8), shirt);
   armL.position.set(-0.5, AV.bodyY + 0.03, 0);
   armL.rotation.z = AV.armAngle; // A-Pose
@@ -942,6 +966,12 @@ function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor =
   armR.rotation.z = -AV.armAngle;
   const head = new THREE.Mesh(new THREE.SphereGeometry(AV.headRadius, 18, 14), skin);
   head.position.y = AV.headY;
+  if (barista) {
+    // Tóc buộc gọn: búi nhỏ sau đầu (mũ pha chế vẫn là chi tiết riêng trên đầu).
+    const bun = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 8), mat(0x3a2a1c, 0.8));
+    bun.position.set(0, AV.headY + 0.22, 0.24);
+    g.add(bun);
+  }
   const cap = new THREE.Mesh(new THREE.SphereGeometry(AV.headRadius + 0.015, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.45), capM);
   cap.position.y = AV.headY + 0.05;
   const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.34, 0.05, 14), capM);
@@ -1111,6 +1141,22 @@ function poseNpc(av, state, t, moving) {
   void working;
 }
 
+/* ============ NPC Mây — pha chế quầy cafe (tĩnh, dựng phía client) ============ */
+// Đứng yên ngay trước quầy cafe, đối diện khách (mặt +x -> rotY -π/2 vì mặt
+// model là -z). Vị trí PHẢI khớp MAY trong server/layout.js + server/npcMay.js
+// (server kiểm tra khoảng cách khi mở phiên). Trò chuyện qua message npc:* —
+// trạng thái phiên do server giữ; ở đây chỉ dựng hình + bảng chat.
+const MAY_POS = { x: -17.55, z: 10.4 };
+const mayAv = makeAvatar({ name: 'Mây', npc: true, barista: true });
+mayAv.group.position.set(MAY_POS.x, 0, MAY_POS.z);
+mayAv.group.rotation.y = -Math.PI / 2;
+const mayBusyTag = makeTextSprite('💬 đang trò chuyện', '#ffd98a');
+mayBusyTag.scale.set(2.4, 0.6, 1);
+mayBusyTag.position.y = 2.95;
+mayBusyTag.visible = false;
+mayAv.group.add(mayBusyTag);
+contact(MAY_POS.x, MAY_POS.z, 1.6, 1.6);
+
 /* ============ Đăng nhập + kết nối Colyseus ============ */
 // Phải đăng nhập mới vào được sảnh: POST /login lấy token, join phòng kèm
 // token — server kiểm tra ở onAuth và lấy tên/role TỪ TÀI KHOẢN.
@@ -1137,6 +1183,10 @@ function showLogin(msg) {
   feedbackBtn.style.display = 'none';
   chatOpenBtn.style.display = 'none';
   chatPanel.style.display = 'none';
+  npcPanel.style.display = 'none';
+  npcPanelOpen = false;
+  myMaySession = false;
+  mayAwaySent = false;
   statusEl.textContent = '🔒 Chưa đăng nhập';
   pollAccountsStatus();
 }
@@ -1261,6 +1311,15 @@ async function connect() {
       for (const m of (msg && msg.messages) || []) addChatMessage(m, true);
       if (!((msg && msg.messages) || []).length) renderChatEmpty();
     });
+    room.onMessage('npc:opened', onMayOpened);
+    room.onMessage('npc:reply', onMayReply);
+    room.onMessage('npc:closed', onMayClosed);
+    room.onMessage('npc:status', onMayStatus);
+    room.onMessage('npc:error', (msg) => {
+      if (!msg) return;
+      if (msg.code === 'busy') { mayBusyOther = true; mayBusyTag.visible = true; }
+      if (msg.code === 'no-session' && npcPanelOpen) { myMaySession = false; setNpcWaiting(false); }
+    });
     room.onLeave(() => { statusEl.textContent = '🔴 Mất kết nối — tải lại trang để vào lại'; });
   } catch (e) {
     room = null;
@@ -1359,6 +1418,7 @@ const PROP_RADIUS = 2.6;
 const INTERACTABLES = [
   { type: 'shelf', x: 14.6, z: 16.9, label: '📚 E · Xem kệ sách' },
   { type: 'closet', x: -17.55, z: -13.8, label: '🧰 E · Kho dụng cụ' },
+  { type: 'may', x: MAY_POS.x, z: MAY_POS.z, label: '💬 E · Nói chuyện với Mây' },
 ];
 function nearestInteractable() {
   if (state.sitting) return { type: 'stand', label: '🚶 E · Đứng dậy' };
@@ -1554,6 +1614,101 @@ chatForm.addEventListener('submit', (e) => {
   chatInput.value = '';
 });
 
+/* ============ Chat 1-1 với NPC Mây ============ */
+// Phiên do server giữ (npcMay.js): client chỉ mở bảng khi server báo
+// 'npc:opened', khóa ô nhập trong lúc chờ trả lời (1 người 1 lượt), đóng bảng
+// hoặc đi xa thì gửi 'npc:away' — phiên "tạm rời" 60s, quay lại bấm E là vào
+// tiếp đúng hội thoại cũ (server gửi lại history khi resume).
+const npcPanel = document.getElementById('npc-panel');
+const npcList = document.getElementById('npc-list');
+const npcForm = document.getElementById('npc-form');
+const npcInput = document.getElementById('npc-input');
+const npcSend = document.getElementById('npc-send');
+const npcStatus = document.getElementById('npc-status');
+let npcPanelOpen = false;
+let myMaySession = false;  // server đang giữ phiên cho mình (kể cả lúc tạm rời)
+let mayAwaySent = false;   // đã gửi npc:away cho phiên hiện tại chưa
+let mayBusyOther = false;  // Mây đang trò chuyện với người khác
+let npcWaiting = false;    // đang chờ Mây trả lời -> khóa ô nhập
+
+function scrollNpcToBottom() { npcList.scrollTop = npcList.scrollHeight; }
+function addNpcMessage(from, text, ts) {
+  if (!text) return;
+  const row = document.createElement('div');
+  row.className = 'chat-row ' + (from === 'player' ? 'mine' : 'other');
+  const col = document.createElement('div');
+  col.className = 'chat-col';
+  const bubble = document.createElement('div');
+  bubble.className = 'chat-bubble';
+  bubble.appendChild(document.createTextNode(text));
+  const tm = document.createElement('span');
+  tm.className = 'chat-time';
+  tm.textContent = fmtClock(ts);
+  bubble.appendChild(tm);
+  col.appendChild(bubble);
+  row.appendChild(col);
+  npcList.appendChild(row);
+  scrollNpcToBottom();
+}
+function setNpcWaiting(waiting) {
+  npcWaiting = waiting;
+  npcInput.disabled = waiting || !myMaySession;
+  npcSend.disabled = waiting || !myMaySession;
+  npcStatus.textContent = waiting ? 'đang trả lời...' : (myMaySession ? '' : 'Đã kết thúc phiên');
+}
+function openNpcPanel(history) {
+  npcPanelOpen = true;
+  npcList.innerHTML = '';
+  for (const m of history || []) addNpcMessage(m.from, m.text, m.ts);
+  npcPanel.style.display = 'flex';
+  setChatOpen(false); // tránh hai bảng chat chồng nhau
+  if ('ontouchstart' in window) joyEl.style.display = 'none'; // đang chat: ẩn joystick
+  setNpcWaiting(false);
+  scrollNpcToBottom();
+}
+function closeNpcPanel() {
+  if (!npcPanelOpen) return;
+  npcPanelOpen = false;
+  npcPanel.style.display = 'none';
+  if ('ontouchstart' in window) joyEl.style.display = 'block';
+  if (myMaySession && !mayAwaySent && room) {
+    room.send('npc:away', {});
+    mayAwaySent = true;
+  }
+}
+document.getElementById('npc-close').addEventListener('click', closeNpcPanel);
+npcForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = npcInput.value.trim();
+  if (!text || !room || !myMaySession || npcWaiting) return;
+  addNpcMessage('player', text, Date.now());
+  npcInput.value = '';
+  setNpcWaiting(true);
+  room.send('npc:say', { text: text.slice(0, 300) });
+});
+function onMayOpened(msg) {
+  myMaySession = true;
+  mayAwaySent = false;
+  openNpcPanel(msg && msg.history);
+}
+function onMayReply(msg) {
+  if (!msg) return;
+  if (npcPanelOpen) addNpcMessage('may', msg.text, msg.ts || Date.now());
+  if (msg.kind !== 'remind') setNpcWaiting(false);
+}
+function onMayClosed(msg) {
+  myMaySession = false;
+  mayAwaySent = false;
+  if (npcPanelOpen) {
+    if (msg && msg.text) addNpcMessage('may', msg.text, Date.now());
+    setNpcWaiting(false);
+  }
+}
+function onMayStatus(msg) {
+  mayBusyOther = !!(msg && msg.busy) && !myMaySession;
+  mayBusyTag.visible = !!(msg && msg.busy);
+}
+
 /* ============ Báo lỗi / góp ý (lưu trên server) ============ */
 // POST /feedback kèm token phiên (header X-Auth-Token); server tự lấy danh
 // tính từ token. Gửi xong báo "Đã gửi, cảm ơn bạn!" rồi tự đóng form.
@@ -1684,12 +1839,16 @@ function loop(now) {
   if (input.interact) {
     input.interact = false;
     if (me) {
-      if (shelfOpen) closeShelf();
+      if (npcPanelOpen) closeNpcPanel();
+      else if (shelfOpen) closeShelf();
       else if (closetOpen) closeCloset();
       else {
         const it = nearestInteractable();
         if (it) {
-          if (it.type === 'stand') {
+          if (it.type === 'may') {
+            // Mây đang bận với người khác thì không mở được (server cũng khóa)
+            if (!mayBusyOther && room) room.send('npc:open', {});
+          } else if (it.type === 'stand') {
             const seat = state.sitting;
             state.sitting = null;
             state.pos.set(
@@ -1783,13 +1942,25 @@ function loop(now) {
   // Nút tương tác trên màn hình: nhãn đổi theo ngữ cảnh gần nhất
   if (!me) {
     sitBtn.style.display = 'none';
+  } else if (npcPanelOpen) {
+    sitBtn.style.display = 'block';
+    sitBtn.textContent = '✖ E · Đóng chat';
   } else if (shelfOpen || closetOpen) {
     sitBtn.style.display = 'block';
     sitBtn.textContent = '✖ E · Đóng';
   } else {
     const it = nearestInteractable();
     sitBtn.style.display = it ? 'block' : 'none';
-    if (it) sitBtn.textContent = it.label;
+    if (it) sitBtn.textContent = (it.type === 'may' && mayBusyOther) ? '💬 Mây đang trò chuyện' : it.label;
+  }
+
+  // Mây: pose thở nhẹ tại chỗ + tự "tạm rời" khi người chơi đi xa khỏi quầy
+  poseNpc(mayAv, 'idle', t, false);
+  if (myMaySession && !mayAwaySent && room
+    && Math.hypot(state.pos.x - MAY_POS.x, state.pos.z - MAY_POS.z) > 3.4) {
+    room.send('npc:away', {});
+    mayAwaySent = true;
+    if (npcPanelOpen) closeNpcPanel();
   }
 
   // Camera thứ 3 kéo xa (bản Single): kẹp trong phòng để tường không chắn tầm nhìn
@@ -1839,6 +2010,7 @@ showLogin();
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2)); // DPR có thể đổi khi chuyển màn hình/xoay máy
   renderer.setSize(innerWidth, innerHeight);
 });
 addEventListener('beforeunload', () => { if (room) room.leave(); });
