@@ -1,0 +1,189 @@
+// Phòng "hall": tối đa 20 client. Đồng bộ người chơi, NPC, giá, lệnh paper dùng chung.
+// Paper trading tính phía server. Quy ước PnL:
+// - XAUUSD: 0.01 lot = 1 oz -> 1 lot = 100 oz -> PnL = (giá - entry) * hướng * lots * 100
+//   (giá chạy $1 ở 0.01 lot = $1, đúng quy ước của Diego).
+// - EURUSD: 1 lot = 100.000 đơn vị. BTCUSD: 1 lot = 1 BTC.
+// "Pro mode" ở milestone M1 chỉ là toggle không mật khẩu (placeholder, thay bằng auth ở phase sau).
+
+const { Room } = require('colyseus');
+const { Schema, MapSchema, ArraySchema, defineTypes } = require('@colyseus/schema');
+const { Feed } = require('./feed');
+const { createNpcs } = require('./npcSim');
+const { HALL } = require('./layout');
+
+class Player extends Schema {}
+defineTypes(Player, {
+  name: 'string', x: 'float64', y: 'float64', z: 'float64',
+  rotY: 'float64', anim: 'string', sitId: 'string',
+});
+
+class NpcState extends Schema {}
+defineTypes(NpcState, {
+  name: 'string', x: 'float64', y: 'float64', z: 'float64',
+  rotY: 'float64', state: 'string', tool: 'string',
+});
+
+class TradePos extends Schema {}
+defineTypes(TradePos, {
+  id: 'string', owner: 'string', symbol: 'string', side: 'string',
+  lots: 'float64', entry: 'float64', pnl: 'float64',
+});
+
+class HallState extends Schema {}
+defineTypes(HallState, {
+  players: { map: Player },
+  npcs: [NpcState],
+  positions: [TradePos],
+  priceXAU: 'float64', priceEUR: 'float64', priceBTC: 'float64',
+  balance: 'float64', equity: 'float64',
+});
+
+const START_BALANCE = 10000;
+const SYMBOLS = ['XAUUSD', 'EURUSD', 'BTCUSD'];
+
+function pnlOf(pos, price) {
+  if (!price) return 0;
+  const dir = pos.side === 'BUY' ? 1 : -1;
+  const move = (price - pos.entry) * dir;
+  if (pos.symbol === 'XAUUSD') return move * pos.lots * 100;
+  if (pos.symbol === 'EURUSD') return move * pos.lots * 100000;
+  return move * pos.lots; // BTCUSD: 1 lot = 1 BTC
+}
+
+class HallRoom extends Room {
+  onCreate() {
+    this.maxClients = 20;
+    this.setState(new HallState());
+    this.state.players = new MapSchema();
+    this.state.npcs = new ArraySchema();
+    this.state.positions = new ArraySchema();
+    this.state.balance = START_BALANCE;
+    this.state.equity = START_BALANCE;
+
+    this.proSet = new Set();
+    this.posSeq = 0;
+
+    this.feed = new Feed();
+    this.feed.init();
+
+    const { npcs } = createNpcs();
+    this.npcSims = npcs;
+    for (const n of npcs) {
+      const s = new NpcState();
+      s.name = n.name; s.x = n.x; s.y = 0; s.z = n.z; s.rotY = 0; s.state = 'rest'; s.tool = 'none';
+      this.state.npcs.push(s);
+    }
+
+    // NPC tick 10Hz
+    let last = Date.now();
+    this._npcTimer = setInterval(() => {
+      const now = Date.now();
+      const dt = Math.min(0.1, (now - last) / 1000);
+      last = now;
+      this.npcSims.forEach((n, i) => {
+        n.step(dt);
+        const s = this.state.npcs[i];
+        s.x = n.x; s.y = n.y; s.z = n.z; s.rotY = n.rotY;
+        s.state = n.animState === 'sit' ? 'rest' : n.state;
+        s.tool = n.tool;
+      });
+    }, 100);
+
+    // Tick 1Hz: giá -> state, PnL trôi, equity; broadcast nến mỗi 5s
+    this._tickCount = 0;
+    this._tickTimer = setInterval(() => {
+      this.state.priceXAU = this.feed.price.XAUUSD || 0;
+      this.state.priceEUR = this.feed.price.EURUSD || 0;
+      this.state.priceBTC = this.feed.price.BTCUSD || 0;
+      let floating = 0;
+      for (const pos of this.state.positions) {
+        pos.pnl = pnlOf(pos, this.feed.price[pos.symbol]);
+        floating += pos.pnl;
+      }
+      this.state.equity = this.state.balance + floating;
+      this._tickCount++;
+      if (this._tickCount % 5 === 0 && this.feed.ready) {
+        this.broadcast('candles', { candles: this.feed.snapshot(), status: this.feed.status });
+      }
+    }, 1000);
+
+    this.onMessage('move', (client, data) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p || !data) return;
+      const num = (v, min, max) => Math.max(min, Math.min(max, isFinite(+v) ? +v : 0));
+      p.x = num(data.x, HALL.minX, HALL.maxX);
+      p.z = num(data.z, HALL.minZ, HALL.maxZ);
+      p.y = num(data.y, 0, 1);
+      p.rotY = isFinite(+data.rotY) ? +data.rotY : 0;
+      p.anim = ['idle', 'run', 'sit'].includes(data.anim) ? data.anim : 'idle';
+      p.sitId = typeof data.sitId === 'string' ? data.sitId.slice(0, 32) : '';
+    });
+
+    this.onMessage('setPro', (client, data) => {
+      // PLACEHOLDER M1: bật/tắt pro không mật khẩu. Phase auth sẽ thay bằng quyền theo tài khoản.
+      if (data && data.pro) this.proSet.add(client.sessionId);
+      else this.proSet.delete(client.sessionId);
+      client.send('proState', { pro: this.proSet.has(client.sessionId) });
+    });
+
+    this.onMessage('placeOrder', (client, data) => {
+      if (!this.proSet.has(client.sessionId)) return client.send('tradeError', { msg: 'Chưa bật Pro mode' });
+      if (!data || !SYMBOLS.includes(data.symbol) || !['BUY', 'SELL'].includes(data.side)) {
+        return client.send('tradeError', { msg: 'Lệnh không hợp lệ' });
+      }
+      const lots = Math.max(0.01, Math.min(10, +data.lots || 0.01));
+      const entry = this.feed.price[data.symbol];
+      if (!entry) return client.send('tradeError', { msg: 'Chưa có giá ' + data.symbol });
+      const pos = new TradePos();
+      pos.id = 'pos_' + ++this.posSeq;
+      const owner = this.state.players.get(client.sessionId);
+      pos.owner = owner ? owner.name : 'Pro';
+      pos.symbol = data.symbol;
+      pos.side = data.side;
+      pos.lots = lots;
+      pos.entry = entry;
+      pos.pnl = 0;
+      this.state.positions.push(pos);
+    });
+
+    this.onMessage('closePosition', (client, data) => {
+      if (!this.proSet.has(client.sessionId)) return client.send('tradeError', { msg: 'Chưa bật Pro mode' });
+      const idx = this.state.positions.findIndex((p) => p.id === (data && data.id));
+      if (idx < 0) return;
+      const pos = this.state.positions[idx];
+      const pnl = pnlOf(pos, this.feed.price[pos.symbol]);
+      this.state.balance += pnl;
+      this.state.positions.splice(idx, 1);
+    });
+
+    this.onMessage('resetPaper', (client) => {
+      if (!this.proSet.has(client.sessionId)) return;
+      this.state.balance = START_BALANCE;
+      this.state.positions.splice(0, this.state.positions.length);
+    });
+  }
+
+  onJoin(client, options) {
+    const p = new Player();
+    const raw = (options && typeof options.name === 'string' ? options.name : '').trim().slice(0, 20);
+    p.name = raw || 'Khách';
+    p.x = 0; p.y = 0; p.z = 11; p.rotY = Math.PI; p.anim = 'idle'; p.sitId = '';
+    this.state.players.set(client.sessionId, p);
+    if (this.feed.ready) client.send('candles', { candles: this.feed.snapshot(), status: this.feed.status });
+    console.log(`[hall] ${p.name} vào sảnh (${this.clients.length}/20)`);
+  }
+
+  onLeave(client) {
+    const p = this.state.players.get(client.sessionId);
+    this.state.players.delete(client.sessionId);
+    this.proSet.delete(client.sessionId);
+    console.log(`[hall] ${p ? p.name : client.sessionId} rời sảnh`);
+  }
+
+  onDispose() {
+    clearInterval(this._npcTimer);
+    clearInterval(this._tickTimer);
+  }
+}
+
+module.exports = { HallRoom, pnlOf };

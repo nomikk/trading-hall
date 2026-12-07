@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Hội trường Trading 3D — Multiplayer</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/colyseus.js@0.16.0/dist/colyseus.js"></script>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="app">
+  <canvas id="scene"></canvas>
+
+  <div id="hud-top">
+    <div id="hall-title">🏛️ Hội trường Trading 3D</div>
+    <div id="conn-status">Đang kết nối…</div>
+    <div id="player-count"></div>
+  </div>
+
+  <div id="account-bar">
+    <span>Số dư <b id="acc-balance">—</b></span>
+    <span>Equity <b id="acc-equity">—</b></span>
+    <span class="pnl-open">PnL mở <b id="acc-pnl">—</b></span>
+  </div>
+
+  <div id="trade-panel">
+    <div class="tp-head">
+      <span>📈 Panel Pro (paper)</span>
+      <label class="pro-toggle"><input type="checkbox" id="pro-toggle"> Pro mode</label>
+    </div>
+    <div class="tp-row">
+      <select id="tp-symbol">
+        <option value="XAUUSD">XAUUSD</option>
+        <option value="EURUSD">EURUSD</option>
+        <option value="BTCUSD">BTCUSD</option>
+      </select>
+      <input id="tp-lots" type="number" step="0.01" min="0.01" value="0.10">
+      <span id="tp-price">—</span>
+    </div>
+    <div class="tp-row">
+      <button id="tp-buy" class="buy">BUY</button>
+      <button id="tp-sell" class="sell">SELL</button>
+      <button id="tp-reset" class="ghost">Reset TK</button>
+    </div>
+    <div id="tp-msg"></div>
+    <div id="positions"></div>
+  </div>
+
+  <button id="sit-btn" style="display:none">🪑 Ngồi</button>
+  <div id="joystick" style="display:none"><div id="joy-knob"></div></div>
+  <div id="hint">WASD/di chuyển • Kéo chuột để xoay camera • E để ngồi/đứng</div>
+</div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+# Render Blueprint — Hội trường Trading 3D (bản multiplayer M1)
+# Deploy: Render Dashboard → New → Blueprint → chọn repo này.
+# Gói free: service ngủ sau ~15 phút không có truy cập; Muse ping /health mỗi 14 phút để giữ tỉnh trong các buổi test.
+services:
+  - type: web
+    name: trading-hall
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
