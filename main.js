@@ -180,6 +180,8 @@ for (const [lx, lz] of [[0, -6], [-12, 4], [12, 4]]) {
 }
 
 /* ============ 3 màn hình lớn ============ */
+const candleData = { XAUUSD: [], EURUSD: [], BTCUSD: [] };
+let feedStatus = {};
 const SYMBOLS = ['XAUUSD', 'EURUSD', 'BTCUSD'];
 const screens = {};
 SYMBOLS.forEach((sym, i) => {
@@ -192,8 +194,6 @@ SYMBOLS.forEach((sym, i) => {
   drawChart(sym, [], 0, []);
 });
 
-const candleData = { XAUUSD: [], EURUSD: [], BTCUSD: [] };
-let feedStatus = {};
 function fmtPrice(sym, v) {
   if (!v) return '—';
   return sym === 'EURUSD' ? v.toFixed(5) : v.toFixed(2);
