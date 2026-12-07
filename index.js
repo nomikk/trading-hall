@@ -7,6 +7,8 @@ const { Server } = require('colyseus');
 const { HallRoom } = require('./hallRoom');
 const accounts = require('./accounts');
 const feedback = require('./feedback');
+const npcBridge = require('./npcBridge');
+const npcMay = require('./npcMay');
 
 const PORT = process.env.PORT || 2567;
 
@@ -83,6 +85,49 @@ app.get('/feedback', (req, res) => {
   if (!acc) return res.status(401).json({ error: 'Chưa đăng nhập' });
   if (acc.role !== 'admin') return res.status(403).json({ error: 'Chỉ admin mới xem được góp ý' });
   res.json(feedback.list());
+});
+
+// --- Cầu nối NPC Mây <-> Muse (chế độ não NPC_BRAIN=claude, kế hoạch mục 8) ---
+// Cả 3 endpoint đều CHỈ admin (chưa đăng nhập -> 401, member -> 403), đúng
+// mẫu auth của /feedback ở trên: token qua header X-Auth-Token.
+function requireAdmin(req, res) {
+  const acc = accounts.auth(tokenFrom(req));
+  if (!acc) { res.status(401).json({ error: 'Chưa đăng nhập' }); return null; }
+  if (acc.role !== 'admin') { res.status(403).json({ error: 'Chỉ admin mới dùng được cầu nối NPC' }); return null; }
+  return acc;
+}
+
+// Muse đọc các phong bì đang chờ trả lời (kèm ngữ cảnh sống đã đóng gói).
+app.get('/npc/inbox', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const may = npcBridge.get();
+  res.json({ brain: !!(may && may.brainEnabled), envelopes: may ? may.brainList() : [] });
+});
+
+// Muse trả lời một lượt: text được đưa vào phiên như tin của Mây. Phiên đã
+// đóng/không còn -> 410 để Muse biết mà bỏ qua phong bì đó.
+app.post('/npc/reply', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const body = req.body || {};
+  const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+  const text = typeof body.text === 'string' ? body.text : '';
+  if (!sessionId || !text.trim()) return res.status(400).json({ ok: false, error: 'Thiếu sessionId hoặc text' });
+  const may = npcBridge.get();
+  if (!may) return res.status(410).json({ ok: false, error: 'session-gone' });
+  const r = may.brainReply(sessionId, text);
+  if (!r.ok) return res.status(410).json({ ok: false, error: r.error });
+  res.json({ ok: true });
+});
+
+// Muse ghi/gộp một dòng tóm tắt vào trí nhớ của khách sau phiên (chỉ thêm
+// vào, không ghi đè dữ liệu cũ — xem addMemoryNote trong npcMay.js).
+app.post('/npc/memory', (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const body = req.body || {};
+  const username = typeof body.username === 'string' ? body.username.trim() : '';
+  const note = typeof body.note === 'string' ? body.note : '';
+  if (!username || !note.trim()) return res.status(400).json({ ok: false, error: 'Thiếu username hoặc note' });
+  res.json({ ok: npcMay.addMemoryNote(username, note) });
 });
 
 const httpServer = http.createServer(app);

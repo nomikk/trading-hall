@@ -14,6 +14,20 @@
 //     ý + gợi ý việc cô làm được), KHÔNG bắn chuyện phiếm đóng hộp lạc đề.
 //     Sau này nhánh (b) là nơi gọi mô hình AI.
 //
+// CHẾ ĐỘ NÃO CLAUDE (NPC_BRAIN=claude, kế hoạch mục 8 — Diego chốt 07/12/2026:
+// "Muse + .md = Mây", MỌI phiên đều chuyển về Muse xử lý):
+// - Engine kịch bản KHÔNG trả lời nội dung nữa. Mỗi lượt của khách (kể cả câu
+//   chào mở phiên) được đóng gói thành "phong bì" vào inbox; Muse (admin)
+//   đọc qua GET /npc/inbox và trả lời qua POST /npc/reply (xem index.js +
+//   npcBridge.js). Trí nhớ chưng cất ghi qua POST /npc/memory.
+// - Server chỉ giữ CƠ CHẾ: khóa phiên, hẹn giờ, bộ đếm tin vô nghĩa (spam rõ
+//   ràng vẫn bị chặn phía server như cũ), trần lượt — và đóng gói NGỮ CẢNH
+//   SỐNG vào phong bì (trí nhớ khách, số người trong sảnh, lịch sử gần).
+// - Đang chờ Muse trả lời thì đồng hồ idle KHÔNG chạy (chỉ chạy khi tới
+//   lượt khách). Phong bì chờ quá 4 phút -> một câu giữ nhịp cơ học, phiên
+//   vẫn mở, phong bì vẫn nằm trong inbox.
+// - Thiếu env NPC_BRAIN=claude -> mặc định chế độ kịch bản như cũ, an toàn.
+//
 // Cơ chế phiên (kế hoạch mục 9 + 10):
 // - 1 NPC — 1 người trò chuyện; người khác mở phiên -> lỗi 'busy'.
 // - Admin được cắt ngang phiên của người khác.
@@ -44,6 +58,11 @@ const MAX_TURNS = 30;
 const NONSENSE_LIMIT = 5;
 const COOLDOWN_MS = 5 * 60 * 1000;
 
+// Chế độ não: 'claude' = mọi lượt chuyển về Muse qua inbox; còn lại = kịch bản.
+const BRAIN_CLAUDE = process.env.NPC_BRAIN === 'claude';
+const BRAIN_HOLD_MS = 4 * 60 * 1000; // phong bì chờ quá lâu -> câu giữ nhịp
+const BRAIN_HOLD_TEXT = 'Em đang bận tay một chút, anh đợi em lát. Em quay lại ngay.';
+
 /* ================= Trí nhớ khách (theo username) ================= */
 let memory = {};
 try {
@@ -68,6 +87,29 @@ function saveMemory() {
 function memOf(username) {
   if (!memory[username]) memory[username] = { visits: 0, lastItem: '', lastTaste: '', lastVisit: '' };
   return memory[username];
+}
+
+// Bản sao đóng băng của trí nhớ một khách — đính vào phong bì gửi Muse để
+// Muse trả lời có nhớ khách mà không cần đọc file.
+function memorySnapshot(username) {
+  return JSON.parse(JSON.stringify(memOf(username)));
+}
+
+// Muse chưng cất trí nhớ sau phiên (POST /npc/memory): GỘP thêm một dòng
+// tóm tắt vào mem.notes — chỉ thêm, không ghi đè các trường cũ (món quen,
+// số lần ghé... giữ nguyên). Trùng nguyên văn thì bỏ qua; giữ tối đa 20 dòng
+// gần nhất.
+function addMemoryNote(username, note) {
+  const u = String(username || '').trim();
+  const n = String(note || '').trim().slice(0, 300);
+  if (!u || !n) return false;
+  const mem = memOf(u);
+  if (!Array.isArray(mem.notes)) mem.notes = [];
+  if (!mem.notes.includes(n)) mem.notes.push(n);
+  if (mem.notes.length > 20) mem.notes.splice(0, mem.notes.length - 20);
+  mem.lastVisit = new Date().toISOString();
+  saveMemory();
+  return true;
 }
 
 /* ================= Chuẩn hóa tiếng Việt để bắt ý ================= */
@@ -372,8 +414,13 @@ function answerKnown(ctx) {
 
 /* ================= Quản lý phiên ================= */
 function createMay(hooks) {
-  let session = null; // { sessionId, username, name, role, turns, startedAt, lastActiveAt, awayUntil, nonsenseStreak, lastFolded, reminded, jokedSpam, pending, history: [] }
+  let session = null; // { sessionId, username, name, role, turns, startedAt, lastActiveAt, awayUntil, nonsenseStreak, lastFolded, reminded, jokedSpam, pending, history: [], pendingEnvelopes, brainSince, brainHoldSent }
   const cooldowns = new Map(); // username -> mốc hết cooldown
+  // Inbox chế độ não Muse: phong bì đang chờ Muse trả lời (chỉ dùng khi
+  // BRAIN_CLAUDE). Mỗi phong bì: { id, kind: 'open'|'say', sessionId, username,
+  // displayName, text, memory, live, history, ts }.
+  const inbox = [];
+  let envSeq = 0;
 
   const status = () => ({ busy: !!session, withName: session ? session.name : null });
   const broadcastStatus = () => hooks.broadcast('npc:status', status());
@@ -383,10 +430,31 @@ function createMay(hooks) {
     if (s.history.length > 60) s.history.splice(0, s.history.length - 60);
   }
 
+  // Đẩy một phong bì vào inbox cho Muse; mở đồng hồ chờ (giữ nhịp 4 phút)
+  // nếu đây là phong bì đầu tiên đang chờ của phiên.
+  function enqueue(s, env) {
+    env.id = 'env_' + (++envSeq) + '_' + Date.now().toString(36);
+    env.sessionId = s.sessionId;
+    env.username = s.username;
+    env.displayName = s.name;
+    env.ts = Date.now();
+    inbox.push(env);
+    s.pendingEnvelopes += 1;
+    if (s.pendingEnvelopes === 1) { s.brainSince = Date.now(); s.brainHoldSent = false; }
+  }
+
+  // Gỡ mọi phong bì của một phiên khỏi inbox (khi phiên đóng hoặc bị thay).
+  function dropEnvelopes(sessionId) {
+    for (let i = inbox.length - 1; i >= 0; i--) {
+      if (inbox[i].sessionId === sessionId) inbox.splice(i, 1);
+    }
+  }
+
   function endSession(reason, opts = {}) {
     if (!session) return;
     const s = session;
     session = null;
+    dropEnvelopes(s.sessionId); // phiên đóng -> phong bì mồ côi phải rơi theo
     if (reason === 'nonsense') cooldowns.set(s.username, Date.now() + COOLDOWN_MS);
     if (!opts.silent) {
       try { hooks.send(s.sessionId, 'npc:closed', { reason, text: opts.text || '' }); } catch { /* client đã rời */ }
@@ -434,15 +502,30 @@ function createMay(hooks) {
     mem.visits += 1;
     mem.lastVisit = new Date().toISOString();
     saveMemory();
-    const greet = greeting(mem, displayName);
     session = {
       sessionId, username, name: displayName, role,
       turns: 0, startedAt: now, lastActiveAt: now, awayUntil: 0,
       nonsenseStreak: 0, lastFolded: '', reminded: false, jokedSpam: false, pending: false,
-      history: [],
+      history: [], pendingEnvelopes: 0, brainSince: 0, brainHoldSent: false,
     };
-    pushHistory(session, 'may', greet);
-    hooks.send(sessionId, 'npc:opened', { resumed: false, greeting: greet, history: session.history });
+    if (BRAIN_CLAUDE) {
+      // Chế độ não Muse: cả câu chào mở phiên cũng là một lượt của Muse.
+      // Đóng gói phong bì 'open' (kèm trí nhớ khách + dữ kiện sống) — client
+      // mở bảng trống, câu chào tới sau qua POST /npc/reply như tin của Mây.
+      enqueue(session, {
+        kind: 'open',
+        text: '',
+        note: 'Khách vừa tới quầy và mở phiên trò chuyện. Hãy chào khách trong vai Mây, dùng trí nhớ khách đính kèm nếu có.',
+        memory: memorySnapshot(username),
+        live: typeof hooks.live === 'function' ? hooks.live() : null,
+        history: [],
+      });
+      hooks.send(sessionId, 'npc:opened', { resumed: false, greeting: '', history: [], brain: true });
+    } else {
+      const greet = greeting(mem, displayName);
+      pushHistory(session, 'may', greet);
+      hooks.send(sessionId, 'npc:opened', { resumed: false, greeting: greet, history: session.history });
+    }
     broadcastStatus();
     return true;
   }
@@ -491,6 +574,36 @@ function createMay(hooks) {
     s.nonsenseStreak = 0;
     s.lastFolded = f;
 
+    if (BRAIN_CLAUDE) {
+      // Chế độ não Muse: MỌI nội dung trò chuyện chuyển về Muse — server
+      // không tự trả lời. Đóng gói phong bì kèm ngữ cảnh sống (trí nhớ khách,
+      // dữ kiện sảnh, lịch sử gần của phiên) rồi chờ POST /npc/reply.
+      const openIdx = inbox.findIndex((e) => e.sessionId === s.sessionId && e.kind === 'open');
+      if (openIdx >= 0) {
+        // Phong bì chào còn treo mà khách đã nói trước: gỡ phong bì 'open' —
+        // Muse thấy tin này kèm lịch sử sẽ chào và trả lời gộp trong một lượt.
+        inbox.splice(openIdx, 1);
+        s.pendingEnvelopes = Math.max(0, s.pendingEnvelopes - 1);
+      }
+      const sayEnv = inbox.find((e) => e.sessionId === s.sessionId && e.kind === 'say');
+      if (sayEnv) {
+        // Đang chờ trả lời mà khách gửi thêm (client thường đã khóa ô nhập):
+        // gộp vào phong bì đang chờ, không mở lượt song song.
+        sayEnv.text += '\n' + text;
+        sayEnv.history = s.history.slice(-10);
+        sayEnv.ts = Date.now();
+      } else {
+        enqueue(s, {
+          kind: 'say',
+          text,
+          memory: memorySnapshot(s.username),
+          live: typeof hooks.live === 'function' ? hooks.live() : null,
+          history: s.history.slice(-10),
+        });
+      }
+      return;
+    }
+
     const mem = memOf(s.username);
     const live = typeof hooks.live === 'function' ? hooks.live() : null;
     const r = reply({ text, f, name: s.name, mem, turns: s.turns, live });
@@ -535,6 +648,18 @@ function createMay(hooks) {
       endSession('cap');
       return;
     }
+    if (BRAIN_CLAUDE && s.pendingEnvelopes > 0) {
+      // Đang chờ Muse trả lời: đồng hồ idle KHÔNG chạy (nó chỉ chạy khi tới
+      // lượt khách lên tiếng). Phong bì chờ quá 4 phút -> một câu giữ nhịp cơ
+      // học (kind 'remind' để client không mở khóa ô nhập), phiên vẫn mở và
+      // phong bì vẫn nằm trong inbox chờ Muse vào ca trả lời tiếp.
+      if (!s.brainHoldSent && now - s.brainSince > BRAIN_HOLD_MS) {
+        s.brainHoldSent = true;
+        pushHistory(s, 'may', BRAIN_HOLD_TEXT);
+        try { hooks.send(s.sessionId, 'npc:reply', { text: BRAIN_HOLD_TEXT, kind: 'remind' }); } catch { /* bỏ qua */ }
+      }
+      return;
+    }
     const idle = now - s.lastActiveAt;
     if (idle > IDLE_END_MS) {
       try { hooks.send(s.sessionId, 'npc:reply', { text: 'Chắc anh đang bận. Em đóng phiên ở đây, khi nào rảnh mình nói chuyện tiếp.', kind: 'system' }); } catch { /* bỏ qua */ }
@@ -545,7 +670,36 @@ function createMay(hooks) {
     }
   }
 
-  return { open, say, away, end, onLeave, tick, status, POS: MAY_POS };
+  // --- Cầu nối cho Muse (qua npcBridge + endpoint admin trong index.js) ---
+  // Danh sách phong bì đang chờ (bản sao để bên ngoài không sửa được inbox).
+  function brainList() {
+    return inbox.map((e) => ({ ...e, history: (e.history || []).slice() }));
+  }
+
+  // Muse trả lời một lượt: đưa text vào phiên như tin của Mây, gỡ phong bì
+  // lâu nhất của phiên khỏi inbox. Phiên đã đóng / không có phong bì chờ ->
+  // { ok: false } để endpoint trả 410 cho Muse biết mà bỏ qua.
+  function brainReply(sessionId, rawText) {
+    const text = String(rawText || '').trim().slice(0, 1000);
+    if (!text) return { ok: false, error: 'empty-text' };
+    if (!session || session.sessionId !== sessionId) return { ok: false, error: 'session-gone' };
+    const idx = inbox.findIndex((e) => e.sessionId === sessionId);
+    if (idx < 0) return { ok: false, error: 'no-pending' };
+    inbox.splice(idx, 1);
+    const s = session;
+    s.pendingEnvelopes = Math.max(0, s.pendingEnvelopes - 1);
+    if (s.pendingEnvelopes === 0) { s.brainSince = 0; s.brainHoldSent = false; }
+    s.lastActiveAt = Date.now(); // từ đây là lượt của khách: idle chạy lại từ mốc này
+    s.reminded = false;
+    pushHistory(s, 'may', text);
+    try { hooks.send(sessionId, 'npc:reply', { text }); } catch { /* client đã rời */ }
+    return { ok: true };
+  }
+
+  return {
+    open, say, away, end, onLeave, tick, status, POS: MAY_POS,
+    brainEnabled: BRAIN_CLAUDE, brainList, brainReply,
+  };
 }
 
-module.exports = { createMay, reply, greeting, isNonsense, fold, MAY_POS };
+module.exports = { createMay, reply, greeting, isNonsense, fold, MAY_POS, addMemoryNote, memorySnapshot, BRAIN_CLAUDE };

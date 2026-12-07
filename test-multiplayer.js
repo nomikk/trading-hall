@@ -398,6 +398,143 @@ async function main() {
     } finally {
       server2.kill('SIGTERM');
     }
+
+    // --- Server 3: NPC_BRAIN=claude -> Mây chuyển MỌI lượt về "Muse" ---
+    // Engine kịch bản KHÔNG được tự trả lời nội dung: lượt của khách (kể cả
+    // câu chào mở phiên) phải thành phong bì trong GET /npc/inbox (admin),
+    // và POST /npc/reply đưa đúng text vào phiên như tin của Mây. Endpoint
+    // /npc/*: chưa đăng nhập -> 401, member -> 403. Các ca cần token admin
+    // chỉ chạy khi có env HALL_ADMIN_PASSWORD (giống ca feedback admin).
+    const PORT3 = 2579;
+    const BASE3 = `http://localhost:${PORT3}`;
+    const server3 = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+      env: { ...process.env, PORT: String(PORT3), NPC_BRAIN: 'claude' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server3.stderr.on('data', (d) => process.stderr.write('[server3-err] ' + d));
+    try {
+      const start3 = Date.now();
+      for (;;) {
+        try { const r = await fetch(`${BASE3}/health`); if (r.ok) break; } catch {}
+        if (Date.now() - start3 > 15000) throw new Error('Server 3 không lên sau 15s');
+        await sleep(300);
+      }
+      const login3 = async (username, password) => {
+        const r = await fetch(`${BASE3}/login`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      };
+      const inboxNoAuth = await fetch(`${BASE3}/npc/inbox`);
+      check('Brain: GET /npc/inbox không token -> 401', inboxNoAuth.status === 401, `status=${inboxNoAuth.status}`);
+      const loginM3 = await login3('test4', 'test4');
+      const inboxMember = await fetch(`${BASE3}/npc/inbox`, {
+        headers: { 'X-Auth-Token': loginM3.body.token },
+      });
+      check('Brain: GET /npc/inbox bằng token member -> 403', inboxMember.status === 403, `status=${inboxMember.status}`);
+      const replyMember = await fetch(`${BASE3}/npc/reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Auth-Token': loginM3.body.token },
+        body: JSON.stringify({ sessionId: 'bat-ky', text: 'xin chào' }),
+      });
+      check('Brain: POST /npc/reply bằng token member -> 403', replyMember.status === 403, `status=${replyMember.status}`);
+
+      if (ADMIN_PW) {
+        const loginAdmin3 = await login3('admin', ADMIN_PW);
+        const adminH3 = { 'Content-Type': 'application/json', 'X-Auth-Token': loginAdmin3.body.token };
+        const getInbox = async () => {
+          const r = await fetch(`${BASE3}/npc/inbox`, { headers: adminH3 });
+          return { status: r.status, body: await r.json().catch(() => ({})) };
+        };
+        const postReply = async (sessionId, text) => {
+          const r = await fetch(`${BASE3}/npc/reply`, {
+            method: 'POST', headers: adminH3, body: JSON.stringify({ sessionId, text }),
+          });
+          return { status: r.status, body: await r.json().catch(() => ({})) };
+        };
+
+        const loginP3 = await login3('test5', 'test5');
+        const clientP = new Client(`ws://localhost:${PORT3}`);
+        const roomP = await clientP.joinOrCreate('hall', { token: loginP3.body.token });
+        const mayP = { opened: null, replies: [] };
+        roomP.onMessage('npc:opened', (m) => { mayP.opened = m; });
+        roomP.onMessage('npc:reply', (m) => { mayP.replies.push(m); });
+        roomP.send('move', { x: -17.0, y: 0, z: 10.4, rotY: -1.2, anim: 'idle', sitId: '' });
+        await sleep(500);
+        roomP.send('npc:open', {});
+        const opened3 = await waitFor(() => mayP.opened, 8000, 'mở phiên brain mode').catch(() => null);
+        check('Brain: mở phiên -> opened ở chế độ brain (không có câu chào kịch bản)',
+          !!opened3 && opened3.brain === true && !opened3.greeting,
+          opened3 ? `brain=${opened3.brain}` : 'không mở được');
+
+        // Phong bì 'open' phải nằm trong inbox kèm ngữ cảnh (trí nhớ + dữ kiện sống)
+        const inbox1 = await getInbox();
+        const envOpen = (inbox1.body.envelopes || []).find((e) => e.username === 'test5' && e.kind === 'open');
+        check('Brain: phong bì open có trong inbox + đủ ngữ cảnh',
+          inbox1.status === 200 && inbox1.body.brain === true && !!envOpen
+            && !!envOpen.memory && typeof envOpen.memory.visits === 'number'
+            && !!envOpen.live && envOpen.live.count >= 1,
+          envOpen ? `visits=${envOpen.memory.visits}, live.count=${envOpen.live && envOpen.live.count}` : `status=${inbox1.status}`);
+
+        // Muse trả lời câu chào qua /npc/reply -> client nhận đúng nguyên văn
+        const GREET3 = 'Chào anh test5, em là Mây ở quầy cafe. Anh uống gì để em làm?';
+        const repGreet = await postReply(roomP.sessionId, GREET3);
+        const gotGreet = await waitFor(() => mayP.replies.find((r) => r.text === GREET3), 8000, 'client nhận câu chào từ Muse').catch(() => null);
+        check('Brain: POST /npc/reply (câu chào) -> client nhận đúng nguyên văn như tin của Mây',
+          repGreet.status === 200 && repGreet.body.ok === true && !!gotGreet,
+          `status=${repGreet.status}`);
+
+        // Khách gọi món: engine KHÔNG được tự trả lời; phong bì 'say' vào inbox
+        const repliesBefore = mayP.replies.length;
+        roomP.send('npc:say', { text: 'Cho anh một latte' });
+        await sleep(1800); // quá thời gian engine kịch bản vẫn thường trả lời (0.5–1.1s)
+        check('Brain: engine kịch bản KHÔNG tự trả lời trong chế độ claude',
+          mayP.replies.length === repliesBefore, `replies=${mayP.replies.length - repliesBefore} tin lạ`);
+        const inbox2 = await getInbox();
+        const envSay = (inbox2.body.envelopes || []).find((e) => e.username === 'test5' && e.kind === 'say');
+        check('Brain: phong bì say có trong inbox, đúng nội dung + ngữ cảnh',
+          !!envSay && /latte/i.test(envSay.text || '')
+            && Array.isArray(envSay.history) && envSay.history.some((h) => h.from === 'player' && /latte/i.test(h.text || ''))
+            && !!envSay.live && envSay.live.count >= 1 && !!envSay.memory,
+          envSay ? `text="${envSay.text}", history=${(envSay.history || []).length} tin` : 'không thấy phong bì');
+
+        // Muse trả lời lượt gọi món -> client nhận đúng nguyên văn
+        const REPLY3 = 'Latte của anh đây. Anh ngồi đợi em một chút.';
+        const repSay = await postReply(roomP.sessionId, REPLY3);
+        const gotReply = await waitFor(() => mayP.replies.find((r) => r.text === REPLY3), 8000, 'client nhận trả lời từ Muse').catch(() => null);
+        check('Brain: POST /npc/reply (lượt gọi món) -> client nhận đúng nguyên văn',
+          repSay.status === 200 && repSay.body.ok === true && !!gotReply, `status=${repSay.status}`);
+
+        // Reply cho session không tồn tại -> lỗi rõ ràng (410 + ok:false)
+        const repGone = await postReply('session-khong-ton-tai', 'alo');
+        check('Brain: POST /npc/reply cho session không tồn tại -> 410 + ok:false',
+          repGone.status === 410 && repGone.body.ok === false, `status=${repGone.status}, error=${repGone.body.error}`);
+
+        // Ghi trí nhớ qua /npc/memory: admin ok, member 403
+        const memAdmin = await fetch(`${BASE3}/npc/memory`, {
+          method: 'POST', headers: adminH3,
+          body: JSON.stringify({ username: 'test5', note: 'Khách test tự động (server 3): hay gọi latte' }),
+        });
+        const memAdminBody = await memAdmin.json().catch(() => ({}));
+        check('Brain: POST /npc/memory bằng token admin -> ok', memAdmin.status === 200 && memAdminBody.ok === true,
+          `status=${memAdmin.status}`);
+        const memMember = await fetch(`${BASE3}/npc/memory`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': loginM3.body.token },
+          body: JSON.stringify({ username: 'test5', note: 'member không được ghi' }),
+        });
+        check('Brain: POST /npc/memory bằng token member -> 403', memMember.status === 403, `status=${memMember.status}`);
+
+        roomP.send('npc:end', {});
+        await sleep(300);
+        await roomP.leave();
+      } else {
+        console.log('SKIP  Brain: các ca cần token admin (thiếu env HALL_ADMIN_PASSWORD)');
+      }
+    } finally {
+      server3.kill('SIGTERM');
+    }
   } catch (e) {
     check('Test hoàn thành không lỗi', false, e.message);
   } finally {

@@ -11,6 +11,7 @@ const { Feed } = require('./feed');
 const { createNpcs } = require('./npcSim');
 const { HALL, MAY } = require('./layout');
 const { createMay } = require('./npcMay');
+const npcBridge = require('./npcBridge');
 const accounts = require('./accounts');
 
 class Player extends Schema {}
@@ -104,6 +105,10 @@ class HallRoom extends Room {
       s.name = n.name; s.x = n.x; s.y = 0; s.z = n.z; s.rotY = 0; s.state = 'rest'; s.tool = 'none';
       this.state.npcs.push(s);
     }
+
+    // Đăng ký may-api vào cầu nối để endpoint admin /npc/* (index.js) tới
+    // được inbox của Mây trong chế độ não Muse.
+    npcBridge.register(this.may);
 
     // NPC tick 10Hz
     let last = Date.now();
@@ -287,6 +292,7 @@ class HallRoom extends Room {
   }
 
   onDispose() {
+    npcBridge.unregister(this.may);
     clearInterval(this._npcTimer);
     clearInterval(this._tickTimer);
   }
