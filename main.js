@@ -875,7 +875,7 @@ function drawChart(sym, candles, price, positions) {
   const { ctx, tex } = scr;
   // Canvas vật lý 2048x1152, vẽ theo hệ tọa độ logic 1024x576 nhờ setTransform
   // (mọi kích thước chữ/tọa độ cũ giữ nguyên, chỉ nét hơn).
-  ctx.setTransform(scr.canvas.width / 1024, 0, 0, scr.canvas.width / 1024, 0);
+  ctx.setTransform(scr.canvas.width / 1024, 0, 0, scr.canvas.width / 1024, 0, 0);
   const W = 1024, H = 576;
   ctx.fillStyle = '#10151c'; ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = '#e8e2d4'; ctx.font = 'bold 34px sans-serif';

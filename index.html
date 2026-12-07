@@ -8,11 +8,11 @@
 <script>
 window.addEventListener('error', function (e) {
   var el = document.getElementById('conn-status');
-  if (el && !window.__hallBooted) el.textContent = '🔴 Lỗi chạy trang: ' + (e.message || 'không rõ') + ' — thử mở bằng Safari/Chrome bản mới';
+  if (el && !window.__hallBooted) { window.__hallError = true; el.textContent = '🔴 Lỗi chạy trang: ' + (e.message || 'không rõ') + ' — thử mở bằng Safari/Chrome bản mới'; }
 }, true);
 setTimeout(function () {
   var el = document.getElementById('conn-status');
-  if (el && !window.__hallBooted) el.textContent = '🔴 Trang không khởi động được trên trình duyệt này — thử mở bằng Safari/Chrome bản mới';
+  if (el && !window.__hallBooted && !window.__hallError) el.textContent = '🔴 Trang không khởi động được trên trình duyệt này — thử mở bằng Safari/Chrome bản mới';
 }, 12000);
 </script>
 <script src="./colyseus.js"></script>
