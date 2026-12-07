@@ -35,6 +35,12 @@ button.buy { background: #0ecb81; color: #06281a; }
 button.sell { background: #f6465d; color: #2b060c; }
 button.ghost { background: transparent; border: 1px solid #6b543a !important; color: #cbb894; font-weight: 400; }
 #tp-msg { min-height: 16px; color: #f6465d; font-size: 12px; }
+#tp-off {
+  margin-bottom: 8px; padding: 6px 8px; border-radius: 8px; text-align: center;
+  background: rgba(242, 179, 61, .16); border: 1px solid #b98a4a; color: #ffd98a;
+  font-size: 12.5px; font-weight: 700;
+}
+.tp-row button:disabled, .pos button:disabled { opacity: .45; cursor: not-allowed; }
 #positions { max-height: 180px; overflow-y: auto; }
 .pos { display: flex; gap: 6px; align-items: center; padding: 5px 6px; border-top: 1px solid #4a3a26; font-size: 12px; }
 .pos .side-BUY { color: #0ecb81; font-weight: 700; }
@@ -62,9 +68,11 @@ button.ghost { background: transparent; border: 1px solid #6b543a !important; co
   font-size: 12px; color: rgba(243,233,215,.65); pointer-events: none; white-space: nowrap;
 }
 #logout-btn {
-  position: absolute; left: 12px; top: 56px; z-index: 20;
-  background: rgba(43, 32, 20, .82); color: #cbb894; border: 1px solid #6b543a;
-  border-radius: 999px; padding: 6px 14px; font-size: 12px; cursor: pointer;
+  position: absolute; left: 12px; top: 54px; z-index: 30;
+  background: #b98a4a; color: #241b12; border: 1px solid #8a6535;
+  border-radius: 999px; padding: 9px 16px; font-size: 13.5px; font-weight: 700; cursor: pointer;
+  box-shadow: 0 6px 16px rgba(0,0,0,.4); max-width: calc(100vw - 24px);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 #logout-btn:active { transform: scale(.95); }
 
@@ -91,6 +99,46 @@ button.ghost { background: transparent; border: 1px solid #6b543a !important; co
 }
 #login-btn:active { transform: scale(.97); }
 #login-btn:disabled { opacity: .55; }
+
+/* ---- Vào nhanh bằng tài khoản test ---- */
+.quick-divider {
+  display: flex; align-items: center; gap: 10px; margin-top: 6px;
+  color: #cbb894; font-size: 11.5px; text-align: center;
+}
+.quick-divider::before, .quick-divider::after {
+  content: ''; flex: 1; height: 1px; background: #4a3a26;
+}
+#quick-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(86px, 1fr)); gap: 8px; }
+.quick-btn {
+  background: #171208; border: 1px solid #6b543a; border-radius: 10px; cursor: pointer;
+  padding: 9px 4px 7px; display: flex; flex-direction: column; align-items: center; gap: 2px;
+  color: #f3e9d7;
+}
+.quick-btn:active { transform: scale(.95); }
+.quick-name { font-size: 14px; font-weight: 800; }
+.quick-state { font-size: 10.5px; color: #0ecb81; font-weight: 600; }
+.quick-btn.online { background: rgba(246, 70, 93, .14); border-color: #f6465d; cursor: not-allowed; opacity: .85; }
+.quick-btn.online .quick-name { color: #ff9aa5; }
+.quick-btn.online .quick-state { color: #f6465d; }
+.quick-note { font-size: 11px; color: rgba(203, 184, 148, .75); text-align: center; line-height: 1.45; }
+
+/* ---- Nút + form Báo lỗi / góp ý ---- */
+#feedback-btn {
+  position: absolute; right: 18px; bottom: 26px; z-index: 25;
+  background: rgba(43, 32, 20, .88); color: #ffd98a; border: 1px solid #b98a4a;
+  border-radius: 999px; padding: 10px 16px; font-size: 13.5px; font-weight: 700; cursor: pointer;
+  box-shadow: 0 8px 20px rgba(0,0,0,.4);
+}
+#feedback-btn:active { transform: scale(.95); }
+#feedback-text {
+  width: 100%; background: #171208; color: #f3e9d7; border: 1px solid #6b543a; border-radius: 10px;
+  padding: 10px 12px; font-size: 14px; line-height: 1.5; resize: vertical; font-family: inherit;
+}
+#feedback-msg { min-height: 18px; margin-top: 8px; font-size: 13px; color: #0ecb81; text-align: center; }
+#feedback-msg.err { color: #f6465d; }
+.fb-actions { display: flex; gap: 10px; justify-content: center; }
+.fb-actions .ov-close-btn { margin-top: 10px; }
+.fb-cancel { background: transparent !important; color: #cbb894 !important; border: 1px solid #6b543a !important; box-shadow: none !important; }
 
 /* ---- Overlay tương tác (kệ sách / kho dụng cụ) ---- */
 .overlay {
@@ -133,6 +181,80 @@ button.ghost { background: transparent; border: 1px solid #6b543a !important; co
 .tool-list li { display: flex; gap: 10px; align-items: center; font-size: 13.5px; color: rgba(255,255,255,.88); }
 .tool-list b { color: #ffd98a; }
 .tool-ico { font-size: 20px; width: 28px; text-align: center; flex-shrink: 0; }
+
+/* ---- Chat sảnh (ghim trái, gần trong suốt — theo bản Single) ---- */
+#chat-open-btn {
+  position: absolute; left: 8px; bottom: 148px; z-index: 25;
+  display: flex; align-items: center; gap: 6px; min-height: 40px;
+  background: rgba(13, 10, 7, .6); color: #f4f1ea; border: 1px solid rgba(255,255,255,.2);
+  border-radius: 999px; padding: 8px 14px; font-size: 14px; font-weight: 700; cursor: pointer;
+  box-shadow: 0 8px 20px rgba(0,0,0,.35); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+#chat-open-btn:active { transform: scale(.95); }
+#chat-badge {
+  background: #f2b33d; color: #171310; border-radius: 999px; padding: 0 6px;
+  font-family: ui-monospace, monospace; font-size: 11px; font-weight: 700; line-height: 18px;
+}
+#chat-panel {
+  position: absolute; left: 8px; top: 100px; bottom: 148px; z-index: 25;
+  width: min(300px, 64vw); display: flex; flex-direction: column; overflow: hidden;
+  background: rgba(13, 10, 7, .55); border: 1px solid rgba(255,255,255,.15); border-radius: 16px;
+  box-shadow: 0 18px 40px rgba(0,0,0,.45); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.chat-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 4px; }
+.chat-title { font-size: 14px; font-weight: 700; color: #fff; text-shadow: 0 1px 4px rgba(0,0,0,.9); }
+.chat-live { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; color: #0ecb81; text-shadow: 0 1px 3px rgba(0,0,0,.9); }
+.chat-dot { width: 6px; height: 6px; border-radius: 50%; background: #0ecb81; }
+#chat-collapse {
+  margin-left: auto; min-height: 32px; background: rgba(255,255,255,.1); color: rgba(255,255,255,.85);
+  border: 0; border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+#chat-collapse:active { transform: scale(.95); }
+#chat-list {
+  flex: 1; min-height: 0; overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 16%);
+  mask-image: linear-gradient(to bottom, transparent, black 16%);
+}
+.chat-empty {
+  margin: 8px auto 0; max-width: 100%; background: rgba(0,0,0,.45); border-radius: 12px;
+  padding: 8px 12px; text-align: center; font-size: 12px; line-height: 1.5; color: rgba(255,255,255,.8);
+}
+.chat-row { display: flex; }
+.chat-row.mine { justify-content: flex-end; }
+.chat-row.other { justify-content: flex-start; }
+.chat-col { display: flex; flex-direction: column; max-width: 86%; }
+.chat-row.mine .chat-col { align-items: flex-end; }
+.chat-row.other .chat-col { align-items: flex-start; }
+.chat-name {
+  margin: 0 0 2px 4px; font-size: 11px; font-weight: 700; color: #ffd98a;
+  text-shadow: 0 1px 3px rgba(0,0,0,.95);
+}
+.chat-name.admin { color: #ff3b30; }
+.chat-bubble {
+  padding: 6px 12px; font-size: 13px; line-height: 1.4; box-shadow: 0 6px 16px rgba(0,0,0,.35);
+  white-space: pre-wrap; word-break: break-word;
+}
+.chat-row.mine .chat-bubble { background: #f2b33d; color: #171310; border-radius: 16px 16px 6px 16px; }
+.chat-row.other .chat-bubble { background: rgba(20, 16, 12, .85); color: #f4f1ea; border: 1px solid rgba(255,255,255,.15); border-radius: 16px 16px 16px 6px; }
+.chat-time { font-family: ui-monospace, monospace; font-size: 10px; margin-left: 8px; vertical-align: bottom; }
+.chat-row.mine .chat-time { color: rgba(23, 19, 16, .55); }
+.chat-row.other .chat-time { color: rgba(255,255,255,.45); }
+#chat-form {
+  display: flex; align-items: center; gap: 6px; padding: 8px;
+  border-top: 1px solid rgba(255,255,255,.1); background: rgba(0,0,0,.3);
+}
+#chat-input {
+  flex: 1; min-width: 0; min-height: 40px; background: rgba(255,255,255,.12); color: #fff;
+  border: 0; border-radius: 999px; padding: 8px 14px; font-size: 14px; outline: none;
+}
+#chat-input::placeholder { color: rgba(255,255,255,.5); }
+#chat-input:focus { box-shadow: 0 0 0 2px #f2b33d; }
+#chat-send {
+  width: 40px; height: 40px; flex-shrink: 0; border: 0; border-radius: 50%;
+  background: #f2b33d; color: #171310; font-size: 16px; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 16px rgba(0,0,0,.35);
+}
+#chat-send:active { transform: scale(.95); }
 
 @media (min-width: 700px) {
   #book-fan { height: 298px; }

@@ -37,9 +37,13 @@ defineTypes(HallState, {
   positions: [TradePos],
   priceXAU: 'float64', priceEUR: 'float64', priceBTC: 'float64',
   balance: 'float64', equity: 'float64',
+  tradingEnabled: 'boolean',
 });
 
 const START_BALANCE = 10000;
+// Giao dịch paper TẠM TẮT theo yêu cầu của Diego: chỉ bật khi env
+// TRADING_ENABLED='1'. Tắt thì đặt/đóng lệnh bị từ chối, reset vẫn dùng được.
+const TRADING_ENABLED = process.env.TRADING_ENABLED === '1';
 const SYMBOLS = ['XAUUSD', 'EURUSD', 'BTCUSD'];
 
 function pnlOf(pos, price) {
@@ -60,9 +64,17 @@ class HallRoom extends Room {
     this.state.positions = new ArraySchema();
     this.state.balance = START_BALANCE;
     this.state.equity = START_BALANCE;
+    this.state.tradingEnabled = TRADING_ENABLED;
 
     this.proSet = new Set();
     this.posSeq = 0;
+    // Chống trùng tài khoản: 1 username chỉ được online 1 phiên trong phòng.
+    // Trạng thái online giữ ở accounts.js (nguồn chung cho cả /accounts-status);
+    // ở đây chỉ giữ chỗ tạm sau onAuth + tra sessionId -> username khi leave.
+    this.pendingUsers = new Map(); // username -> mốc thời gian (đã qua onAuth, chưa kịp join)
+    this.sessionUser = new Map(); // sessionId -> username
+    // Chat: giữ 50 tin gần nhất trong RAM, gửi lại cho người vừa join.
+    this.chatLog = [];
 
     this.feed = new Feed();
     this.feed.init();
@@ -128,6 +140,7 @@ class HallRoom extends Room {
     });
 
     this.onMessage('placeOrder', (client, data) => {
+      if (!TRADING_ENABLED) return client.send('tradeError', { msg: 'Giao dịch đang tạm tắt' });
       if (!this.proSet.has(client.sessionId)) return client.send('tradeError', { msg: 'Chưa bật Pro mode' });
       if (!data || !SYMBOLS.includes(data.symbol) || !['BUY', 'SELL'].includes(data.side)) {
         return client.send('tradeError', { msg: 'Lệnh không hợp lệ' });
@@ -148,6 +161,7 @@ class HallRoom extends Room {
     });
 
     this.onMessage('closePosition', (client, data) => {
+      if (!TRADING_ENABLED) return client.send('tradeError', { msg: 'Giao dịch đang tạm tắt' });
       if (!this.proSet.has(client.sessionId)) return client.send('tradeError', { msg: 'Chưa bật Pro mode' });
       const idx = this.state.positions.findIndex((p) => p.id === (data && data.id));
       if (idx < 0) return;
@@ -162,13 +176,35 @@ class HallRoom extends Room {
       this.state.balance = START_BALANCE;
       this.state.positions.splice(0, this.state.positions.length);
     });
+
+    // Chat sảnh: tên + role lấy TỪ STATE của người gửi (không tin client tự
+    // khai), cắt tối đa 300 ký tự, broadcast cho cả phòng, giữ 50 tin gần nhất.
+    this.onMessage('chat', (client, data) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p || !data || typeof data.text !== 'string') return;
+      const text = data.text.trim().slice(0, 300);
+      if (!text) return;
+      const msg = { name: p.name, role: p.role, text, ts: Date.now() };
+      this.chatLog.push(msg);
+      if (this.chatLog.length > 50) this.chatLog.splice(0, this.chatLog.length - 50);
+      this.broadcast('chat', msg);
+    });
   }
 
   // Bắt buộc đăng nhập: client phải gửi options.token lấy từ POST /login.
   // Token sai/thiếu -> từ chối join. Giá trị trả về thành client.auth.
+  // Chống trùng: username đã online (hoặc đang giữ chỗ sau onAuth) -> từ chối.
   async onAuth(client, options) {
     const acc = accounts.auth(options && options.token);
     if (!acc) throw new ServerError(400, 'Chưa đăng nhập');
+    const now = Date.now();
+    for (const [u, ts] of this.pendingUsers) {
+      if (now - ts > 30000) this.pendingUsers.delete(u); // giữ chỗ quá 30s mà không join -> hết hạn
+    }
+    if (accounts.isOnline(acc.username) || this.pendingUsers.has(acc.username)) {
+      throw new ServerError(400, 'Tài khoản đang online ở nơi khác');
+    }
+    this.pendingUsers.set(acc.username, now);
     return acc;
   }
 
@@ -180,7 +216,17 @@ class HallRoom extends Room {
     p.role = acc ? acc.role : 'member';
     p.x = 0; p.y = 0; p.z = 8; p.rotY = 0; p.anim = 'idle'; p.sitId = ''; // spawn như bản Single: giữa sảnh, quay mặt về sân khấu
     this.state.players.set(client.sessionId, p);
+    if (acc) {
+      this.pendingUsers.delete(acc.username);
+      accounts.markOnline(acc.username);
+      this.sessionUser.set(client.sessionId, acc.username);
+    }
     if (this.feed.ready) client.send('candles', { candles: this.feed.snapshot(), status: this.feed.status });
+    // Gửi trễ 150ms: colyseus.js bỏ qua message tới trước khi client kịp
+    // đăng ký onMessage (chỉ resolve join xong mới đăng ký được).
+    setTimeout(() => {
+      try { client.send('chatHistory', { messages: this.chatLog }); } catch { /* client đã rời */ }
+    }, 150);
     console.log(`[hall] ${p.name} (${p.role}) vào sảnh (${this.clients.length}/20)`);
   }
 
@@ -188,6 +234,12 @@ class HallRoom extends Room {
     const p = this.state.players.get(client.sessionId);
     this.state.players.delete(client.sessionId);
     this.proSet.delete(client.sessionId);
+    const username = this.sessionUser.get(client.sessionId);
+    if (username) {
+      this.sessionUser.delete(client.sessionId);
+      accounts.markOffline(username);
+      this.pendingUsers.delete(username);
+    }
     console.log(`[hall] ${p ? p.name : client.sessionId} rời sảnh`);
   }
 
@@ -197,4 +249,4 @@ class HallRoom extends Room {
   }
 }
 
-module.exports = { HallRoom, pnlOf };
+module.exports = { HallRoom, pnlOf, TRADING_ENABLED };

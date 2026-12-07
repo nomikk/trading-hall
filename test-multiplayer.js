@@ -1,13 +1,21 @@
-// Test tự động cho bản multiplayer M1 + auth M2:
-// 1) Spawn server trên cổng riêng 2577.
+// Test tự động cho bản multiplayer M1 + auth M2 + các sửa đổi theo Diego:
+// 1) Spawn server trên cổng riêng 2577 với TRADING_ENABLED=1.
 // 2) Đăng nhập POST /login (test1 cho A, test2 cho B) lấy token; sai mật
 //    khẩu phải bị 401; join không token phải bị từ chối.
 // 3) Hai client Colyseus (A, B) mang token cùng vào phòng "hall".
-// 3) A di chuyển -> khẳng định B nhận được state của A với tọa độ mới.
-// 4) Khẳng định nhận được nến M15 cho cả 3 mã XAUUSD/EURUSD/BTCUSD.
-// 5) Khẳng định state có đúng 3 NPC.
-// 6) Khẳng định quy ước PnL vàng: BUY 0.01 lot, giá +$1 -> PnL đúng +$1.
-// 7) Pro A đặt lệnh paper -> khẳng định vị thế xuất hiện trong state của B.
+// 4) Chống trùng: đăng nhập lại test1 và join thêm -> phải bị từ chối.
+// 5) A di chuyển -> khẳng định B nhận được state của A với tọa độ mới.
+// 6) Khẳng định nhận được nến M15 cho cả 3 mã XAUUSD/EURUSD/BTCUSD.
+// 7) Khẳng định state có đúng 3 NPC và NPC di chuyển phía server.
+// 8) Khẳng định quy ước PnL vàng: BUY 0.01 lot, giá +$1 -> PnL đúng +$1.
+// 9) Pro A đặt lệnh paper -> khẳng định vị thế xuất hiện trong state của B.
+// 10) Chat: A gửi -> B nhận đúng tên/role; client join sau nhận chatHistory.
+// 11) Server thứ hai KHÔNG bật TRADING_ENABLED: state.tradingEnabled=false,
+//     đặt lệnh bị từ chối ("Giao dịch đang tạm tắt") và không tạo vị thế.
+// 12) Vào nhanh: quick-login test3 -> 200; quick-login admin -> 403;
+//     quick-login acc đang online -> 409; /accounts-status phản ánh online.
+// 13) Feedback: POST kèm token lưu được; GET bằng token member -> 403;
+//     GET bằng token admin đọc thấy (chỉ chạy khi có env HALL_ADMIN_PASSWORD).
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -44,7 +52,7 @@ async function main() {
   check('PnL vàng: SELL 0.10 lot, giá -$5 -> +$50', Math.abs(pnl2 - 50) < 1e-9, `pnl=${pnl2}`);
 
   const server = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
-    env: { ...process.env, PORT: String(PORT) },
+    env: { ...process.env, PORT: String(PORT), TRADING_ENABLED: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stderr.on('data', (d) => process.stderr.write('[server-err] ' + d));
@@ -77,6 +85,28 @@ async function main() {
     const loginBad = await login('test1', 'sai-mat-khau');
     check('POST /login sai mật khẩu -> 401', loginBad.status === 401, `status=${loginBad.status}`);
 
+    // --- Vào nhanh (Việc 5): chỉ test1..test5, admin bị 403 ---
+    const quickLogin = async (username) => {
+      const r = await fetch(`http://localhost:${PORT}/quick-login`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username }),
+      });
+      return { status: r.status, body: await r.json().catch(() => ({})) };
+    };
+    const getStatus = async () => {
+      const r = await fetch(`http://localhost:${PORT}/accounts-status`);
+      return r.json().catch(() => []);
+    };
+    const quickAdmin = await quickLogin('admin');
+    check('POST /quick-login admin -> 403', quickAdmin.status === 403, `status=${quickAdmin.status}`);
+    const quick3 = await quickLogin('test3');
+    check('POST /quick-login test3 -> 200 + token', quick3.status === 200 && !!quick3.body.token
+      && quick3.body.displayName === 'test3', `status=${quick3.status}`);
+    const stBefore = await getStatus();
+    check('/accounts-status: 5 acc test, chưa ai online',
+      Array.isArray(stBefore) && stBefore.length === 5 && stBefore.every((s) => s.online === false),
+      JSON.stringify(stBefore));
+
     const clientA = new Client(ENDPOINT);
     const clientB = new Client(ENDPOINT);
 
@@ -101,6 +131,15 @@ async function main() {
     }, 10000, 'B thấy A');
     check('B nhận được player state của A', !!seenByB, seenByB ? `role=${seenByB.p.role}` : '');
 
+    // /accounts-status phải phản ánh test1/test2 đang online, test3 chưa;
+    // quick-login vào acc đang online -> 409.
+    const stIn = await getStatus();
+    const onMap = Object.fromEntries((stIn || []).map((s) => [s.username, s.online]));
+    check('/accounts-status phản ánh đúng ai đang online',
+      onMap.test1 === true && onMap.test2 === true && onMap.test3 === false, JSON.stringify(onMap));
+    const quickDup = await quickLogin('test1');
+    check('POST /quick-login acc đang online -> 409', quickDup.status === 409, `status=${quickDup.status}`);
+
     // A di chuyển -> B thấy tọa độ mới
     roomA.send('move', { x: 3.25, y: 0, z: -2.5, rotY: 1.1, anim: 'run', sitId: '' });
     const moved = await waitFor(() => {
@@ -109,6 +148,71 @@ async function main() {
       return p && Math.abs(p.x - 3.25) < 0.01 && Math.abs(p.z + 2.5) < 0.01 ? p : null;
     }, 10000, 'B thấy A di chuyển');
     check('B thấy A ở tọa độ mới (3.25, -2.5)', !!moved, moved ? `anim=${moved.anim}` : '');
+
+    // Chống trùng tài khoản: test1 đang online (roomA) -> login lại + join
+    // thêm một phiên nữa phải bị server từ chối.
+    const loginDup = await login('test1', 'test1');
+    let dupRejected = false, dupMsg = '';
+    try {
+      const clientDup = new Client(ENDPOINT);
+      const roomDup = await clientDup.joinOrCreate('hall', { token: loginDup.body.token });
+      await roomDup.leave();
+    } catch (e) { dupRejected = true; dupMsg = e.message || ''; }
+    check('Join trùng tài khoản đang online bị từ chối', dupRejected, dupMsg);
+
+    // Chat: A gửi -> B nhận được kèm đúng tên/role lấy từ tài khoản
+    let chatAtB = null;
+    roomB.onMessage('chat', (m) => { chatAtB = m; });
+    roomA.send('chat', { text: 'Xin chào cả sảnh!' });
+    const gotChat = await waitFor(() => chatAtB, 8000, 'B nhận chat của A').catch(() => null);
+    check('B nhận chat của A đúng tên/role', !!gotChat && gotChat.name === 'test1' && gotChat.role === 'member'
+      && gotChat.text === 'Xin chào cả sảnh!',
+      gotChat ? `from=${gotChat.name}/${gotChat.role}` : 'không nhận được');
+
+    // Client join sau (test3) phải nhận được chatHistory chứa tin vừa gửi
+    const loginD = await login('test3', 'test3');
+    const clientD = new Client(ENDPOINT);
+    const roomD = await clientD.joinOrCreate('hall', { token: loginD.body.token });
+    let history = null;
+    roomD.onMessage('chatHistory', (m) => { history = m; });
+    const gotHist = await waitFor(() => history, 8000, 'D nhận chatHistory').catch(() => null);
+    const histHas = gotHist && (gotHist.messages || []).some((m) => m.text === 'Xin chào cả sảnh!' && m.name === 'test1');
+    check('Client join sau nhận chatHistory có tin cũ', !!histHas,
+      gotHist ? `số tin=${(gotHist.messages || []).length}` : 'không nhận được');
+    await roomD.leave();
+    await sleep(300);
+    const stAfterD = await getStatus();
+    const onAfterD = Object.fromEntries((stAfterD || []).map((s) => [s.username, s.online]));
+    check('/accounts-status: test3 rời phòng -> offline lại', onAfterD.test3 === false, JSON.stringify(onAfterD));
+
+    // --- Feedback (Việc 6): POST kèm token member lưu được; GET member 403;
+    // GET admin đọc thấy (cần env HALL_ADMIN_PASSWORD, không ghi pass vào code) ---
+    const FB_TEXT = 'Test góp ý tự động ' + Date.now();
+    const postFb = await fetch(`http://localhost:${PORT}/feedback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': loginA.body.token },
+      body: JSON.stringify({ text: FB_TEXT }),
+    });
+    const fbBody = await postFb.json().catch(() => ({}));
+    check('POST /feedback kèm token -> 200 + id', postFb.status === 200 && fbBody.ok === true && !!fbBody.id,
+      `status=${postFb.status}, id=${fbBody.id}`);
+    const getFbMember = await fetch(`http://localhost:${PORT}/feedback`, {
+      headers: { 'X-Auth-Token': loginB.body.token },
+    });
+    check('GET /feedback bằng token member -> 403', getFbMember.status === 403, `status=${getFbMember.status}`);
+    const ADMIN_PW = process.env.HALL_ADMIN_PASSWORD;
+    if (ADMIN_PW) {
+      const loginAdmin = await login('admin', ADMIN_PW);
+      const getFbAdmin = await fetch(`http://localhost:${PORT}/feedback`, {
+        headers: { 'X-Auth-Token': loginAdmin.body.token },
+      });
+      const fbList = await getFbAdmin.json().catch(() => []);
+      const fbFound = Array.isArray(fbList) && fbList.some((f) => f.text === FB_TEXT && f.username === 'test1' && f.displayName === 'test1');
+      check('GET /feedback bằng token admin đọc thấy góp ý vừa gửi',
+        getFbAdmin.status === 200 && fbFound, `status=${getFbAdmin.status}, tổng=${Array.isArray(fbList) ? fbList.length : '?'}`);
+    } else {
+      console.log('SKIP  GET /feedback bằng token admin (thiếu env HALL_ADMIN_PASSWORD)');
+    }
 
     // NPC
     check('State có đúng 3 NPC', roomB.state.npcs.length === 3, `npcs=${roomB.state.npcs.length}`);
@@ -150,8 +254,53 @@ async function main() {
     }, 10000, 'B thấy vị thế của A');
     check('B thấy vị thế paper của A trong state dùng chung', !!posSeen,
       posSeen ? `entry=${posSeen.entry.toFixed(2)}, lots=${posSeen.lots}` : '');
+    check('Server 1 (env TRADING_ENABLED=1): state.tradingEnabled = true',
+      roomB.state.tradingEnabled === true, `tradingEnabled=${roomB.state.tradingEnabled}`);
 
     await roomA.leave(); await roomB.leave();
+
+    // --- Server 2: KHÔNG bật TRADING_ENABLED -> giao dịch tạm tắt ---
+    const PORT2 = 2578;
+    const env2 = { ...process.env, PORT: String(PORT2) };
+    delete env2.TRADING_ENABLED;
+    const server2 = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+      env: env2, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server2.stderr.on('data', (d) => process.stderr.write('[server2-err] ' + d));
+    try {
+      const start2 = Date.now();
+      for (;;) {
+        try { const r = await fetch(`http://localhost:${PORT2}/health`); if (r.ok) break; } catch {}
+        if (Date.now() - start2 > 15000) throw new Error('Server 2 không lên sau 15s');
+        await sleep(300);
+      }
+      const loginE = await (async () => {
+        const r = await fetch(`http://localhost:${PORT2}/login`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'test4', password: 'test4' }),
+        });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      })();
+      const clientE = new Client(`ws://localhost:${PORT2}`);
+      const roomE = await clientE.joinOrCreate('hall', { token: loginE.body.token });
+      // Schema bỏ qua boolean=false khi đồng bộ -> client nhận undefined;
+      // "khác true" nghĩa là đang tắt (đúng mặc định của server).
+      check('Server 2 (không env): tradingEnabled khác true (đang tắt)',
+        roomE.state.tradingEnabled !== true, `tradingEnabled=${roomE.state.tradingEnabled}`);
+      let tradeErr = null;
+      roomE.onMessage('tradeError', (m) => { tradeErr = m; });
+      roomE.send('setPro', { pro: true });
+      await sleep(400);
+      roomE.send('placeOrder', { symbol: 'XAUUSD', side: 'BUY', lots: 0.10 });
+      await sleep(1500);
+      check('Giao dịch tắt: đặt lệnh KHÔNG tạo vị thế', roomE.state.positions.length === 0,
+        `positions=${roomE.state.positions.length}`);
+      check('Giao dịch tắt: nhận tradeError "Giao dịch đang tạm tắt"',
+        !!tradeErr && tradeErr.msg === 'Giao dịch đang tạm tắt', tradeErr ? `msg=${tradeErr.msg}` : 'không có tradeError');
+      await roomE.leave();
+    } finally {
+      server2.kill('SIGTERM');
+    }
   } catch (e) {
     check('Test hoàn thành không lỗi', false, e.message);
   } finally {

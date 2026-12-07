@@ -1112,9 +1112,11 @@ function poseNpc(av, state, t, moving) {
 }
 
 /* ============ Đăng nhập + kết nối Colyseus ============ */
-// Phải đăng nhập mới vào được sảnh: POST /login lấy token (lưu localStorage
-// 'hall_token'), join phòng kèm token — server kiểm tra ở onAuth và lấy
-// tên/role TỪ TÀI KHOẢN. Token chết (server restart) -> xóa, hiện lại form.
+// Phải đăng nhập mới vào được sảnh: POST /login lấy token, join phòng kèm
+// token — server kiểm tra ở onAuth và lấy tên/role TỪ TÀI KHOẢN.
+// KHÔNG lưu token bền: mỗi lần mở trang là đăng nhập lại (Diego yêu cầu,
+// tránh trùng tài khoản giữa các máy). Xóa luôn key 'hall_token' cũ nếu còn.
+try { localStorage.removeItem('hall_token'); } catch { /* bỏ qua */ }
 const statusEl = document.getElementById('conn-status');
 const countEl = document.getElementById('player-count');
 const loginOverlay = document.getElementById('login-overlay');
@@ -1124,7 +1126,7 @@ const loginBtn = document.getElementById('login-btn');
 const logoutBtn = document.getElementById('logout-btn');
 let myName = 'Khách';
 let myRole = 'member';
-let authToken = localStorage.getItem('hall_token') || '';
+let authToken = '';
 let room = null;
 const endpoint = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
 
@@ -1132,7 +1134,11 @@ function showLogin(msg) {
   loginError.textContent = msg || '';
   loginOverlay.style.display = 'flex';
   logoutBtn.style.display = 'none';
+  feedbackBtn.style.display = 'none';
+  chatOpenBtn.style.display = 'none';
+  chatPanel.style.display = 'none';
   statusEl.textContent = '🔒 Chưa đăng nhập';
+  pollAccountsStatus();
 }
 function hideLogin() {
   loginOverlay.style.display = 'none';
@@ -1152,8 +1158,7 @@ loginForm.addEventListener('submit', async (e) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.token) throw new Error(data.error || 'Đăng nhập thất bại');
-    authToken = data.token;
-    localStorage.setItem('hall_token', authToken);
+    authToken = data.token; // chỉ giữ trong RAM của trang, không lưu bền
     myName = data.displayName || username;
     myRole = data.role || 'member';
     if (document.activeElement) document.activeElement.blur();
@@ -1166,10 +1171,66 @@ loginForm.addEventListener('submit', async (e) => {
 });
 
 logoutBtn.addEventListener('click', () => {
-  localStorage.removeItem('hall_token');
   authToken = '';
+  if (room) { try { room.leave(); } catch { /* bỏ qua */ } room = null; }
   location.reload();
 });
+
+/* ---- Vào nhanh bằng tài khoản test (test1..test5) ---- */
+// Nút acc đang online thì tô đỏ + khóa; acc trống bấm 1 chạm là vào luôn.
+// Trạng thái lấy từ GET /accounts-status, poll mỗi 3 giây khi form đang hiện.
+const quickGrid = document.getElementById('quick-grid');
+const quickBtns = {};
+for (const u of ['test1', 'test2', 'test3', 'test4', 'test5']) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'quick-btn';
+  const nm = document.createElement('span');
+  nm.className = 'quick-name'; nm.textContent = u;
+  const st = document.createElement('span');
+  st.className = 'quick-state'; st.textContent = 'vào ngay';
+  b.append(nm, st);
+  b.addEventListener('click', () => quickLogin(u));
+  quickGrid.appendChild(b);
+  quickBtns[u] = { btn: b, stateEl: st };
+}
+function renderQuickStatus(list) {
+  for (const item of list || []) {
+    const q = quickBtns[item.username];
+    if (!q) continue;
+    q.btn.disabled = !!item.online;
+    q.btn.classList.toggle('online', !!item.online);
+    q.stateEl.textContent = item.online ? 'đang online' : 'vào ngay';
+  }
+}
+async function pollAccountsStatus() {
+  if (loginOverlay.style.display === 'none') return;
+  try {
+    const r = await fetch('/accounts-status');
+    if (r.ok) renderQuickStatus(await r.json());
+  } catch { /* mạng chập chờn: giữ nguyên trạng thái cũ */ }
+}
+setInterval(pollAccountsStatus, 3000);
+
+async function quickLogin(username) {
+  loginError.textContent = '';
+  try {
+    const res = await fetch('/quick-login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.token) throw new Error(data.error || 'Đăng nhập nhanh thất bại');
+    authToken = data.token; // chỉ giữ trong RAM của trang, không lưu bền
+    myName = data.displayName || username;
+    myRole = data.role || 'member';
+    if (document.activeElement) document.activeElement.blur();
+    await connect();
+  } catch (err) {
+    loginError.textContent = err.message || 'Đăng nhập nhanh thất bại';
+    pollAccountsStatus();
+  }
+}
 
 async function connect() {
   try {
@@ -1180,7 +1241,10 @@ async function connect() {
     if (selfP) { myName = selfP.name || myName; myRole = selfP.role || myRole; }
     statusEl.textContent = '🟢 Đã kết nối — ' + myName + (myRole === 'admin' ? ' (admin)' : '');
     hideLogin();
+    logoutBtn.textContent = '🚪 Đăng xuất · ' + myName;
     logoutBtn.style.display = 'block';
+    feedbackBtn.style.display = 'block';
+    chatOpenBtn.style.display = 'flex';
     if (!me) {
       me = { av: makeAvatar({ name: myName, nameColor: myRole === 'admin' ? '#ff3b30' : undefined }) };
       me.av.group.position.set(state.pos.x, state.pos.y, state.pos.z);
@@ -1190,13 +1254,23 @@ async function connect() {
       feedStatus = msg.status || {};
     });
     room.onMessage('tradeError', (msg) => { tpMsg.textContent = msg.msg || 'Lỗi lệnh'; });
+    room.onMessage('chat', (msg) => addChatMessage(msg));
+    room.onMessage('chatHistory', (msg) => {
+      chatList.innerHTML = '';
+      chatHasHistory = true;
+      for (const m of (msg && msg.messages) || []) addChatMessage(m, true);
+      if (!((msg && msg.messages) || []).length) renderChatEmpty();
+    });
     room.onLeave(() => { statusEl.textContent = '🔴 Mất kết nối — tải lại trang để vào lại'; });
   } catch (e) {
     room = null;
     console.error(e);
-    // Token hết hạn/không hợp lệ -> xóa và bắt đăng nhập lại.
-    if (authToken) { localStorage.removeItem('hall_token'); authToken = ''; }
-    showLogin('Phiên đăng nhập đã hết hạn — đăng nhập lại nhé');
+    // Hiện ĐÚNG lỗi server trả về (vd "Tài khoản đang online ở nơi khác",
+    // "Chưa đăng nhập"); lỗi mạng chung chung thì dùng câu mặc định.
+    const raw = (e && e.message) || '';
+    const serverMsg = /online|đăng nhập/i.test(raw) ? raw : '';
+    authToken = '';
+    showLogin(serverMsg || 'Không vào được sảnh — đăng nhập lại nhé');
   }
 }
 
@@ -1277,24 +1351,28 @@ function nearestSeat() {
 // tương tác GẦN NHẤT trong bán kính ~2.2m và đổi nhãn gợi ý theo ngữ cảnh.
 // Điểm tương tác: kệ sách (14.6, ~17 — mặt trước kệ ở z≈17.6, tường nam) và
 // kho dụng cụ (-17.55, -13.8 — khớp CLOSET trong server/layout.js).
-const INTERACT_RADIUS = 2.2;
+// ƯU TIÊN: kệ/kho dùng bán kính lớn hơn (2.6m) và THẮNG ghế khi người chơi
+// đứng trong bán kính của chúng — trừ khi ghế gần hơn hẳn (< 0.9m). Trước đây
+// cả hai dùng chung bán kính 2.2 và so khoảng cách thuần túy nên ghế sofa
+// lounge gần kệ cứ tranh mất phím E, đứng trước kệ mà E không mở được kệ.
+const PROP_RADIUS = 2.6;
 const INTERACTABLES = [
   { type: 'shelf', x: 14.6, z: 16.9, label: '📚 E · Xem kệ sách' },
   { type: 'closet', x: -17.55, z: -13.8, label: '🧰 E · Kho dụng cụ' },
 ];
 function nearestInteractable() {
   if (state.sitting) return { type: 'stand', label: '🚶 E · Đứng dậy' };
-  let best = null, bd = INTERACT_RADIUS;
   const seat = nearestSeat();
-  if (seat) {
-    best = { type: 'seat', seat, label: '🪑 E · Ngồi' };
-    bd = Math.hypot(seat.x - state.pos.x, seat.z - state.pos.z);
-  }
+  const seatD = seat ? Math.hypot(seat.x - state.pos.x, seat.z - state.pos.z) : Infinity;
+  let prop = null, propD = Infinity;
   for (const it of INTERACTABLES) {
     const d = Math.hypot(it.x - state.pos.x, it.z - state.pos.z);
-    if (d < bd) { bd = d; best = it; }
+    if (d < propD) { propD = d; prop = it; }
   }
-  return best;
+  if (prop && propD <= PROP_RADIUS && seatD >= 0.9) return prop;
+  if (seat) return { type: 'seat', seat, label: '🪑 E · Ngồi' };
+  if (prop && propD <= PROP_RADIUS) return prop;
+  return null;
 }
 
 // ---- Overlay kệ sách: 5 cuốn xòe rẽ quạt như bản Single (BOOKS chép nguyên
@@ -1388,12 +1466,139 @@ document.getElementById('tp-sell').addEventListener('click', () => sendOrder('SE
 document.getElementById('tp-reset').addEventListener('click', () => { if (room) room.send('resetPaper', {}); });
 function sendOrder(side) {
   if (!room) return;
+  if (room.state && room.state.tradingEnabled !== true) { tpMsg.textContent = 'Giao dịch đang tạm tắt'; return; }
   if (!proToggle.checked) { tpMsg.textContent = 'Hãy bật Pro mode trước'; return; }
   room.send('placeOrder', {
     symbol: document.getElementById('tp-symbol').value,
     side, lots: parseFloat(document.getElementById('tp-lots').value) || 0.01,
   });
 }
+
+/* ============ Chat sảnh (theo thiết kế bản Single) ============ */
+// Khung chat ghim bên trái, nền tối mờ + blur, đầu luồng tin mờ dần; tin của
+// mình bên phải (hổ phách), của người khác bên trái (than đậm, tên phía trên,
+// tên admin màu đỏ). Server broadcast 'chat' + gửi 'chatHistory' lúc join.
+const chatOpenBtn = document.getElementById('chat-open-btn');
+const chatBadge = document.getElementById('chat-badge');
+const chatPanel = document.getElementById('chat-panel');
+const chatList = document.getElementById('chat-list');
+const chatForm = document.getElementById('chat-form');
+const chatInput = document.getElementById('chat-input');
+let chatOpen = false;
+let chatUnread = 0;
+let chatHasHistory = false;
+
+function fmtClock(ts) {
+  const d = new Date(ts || Date.now());
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+function scrollChatToBottom() { chatList.scrollTop = chatList.scrollHeight; }
+function renderChatEmpty() {
+  if (chatList.querySelector('.chat-empty') || chatList.children.length) return;
+  const p = document.createElement('p');
+  p.className = 'chat-empty';
+  p.textContent = 'Chưa có tin nhắn nào. Gửi lời chào đầu tiên nhé!';
+  chatList.appendChild(p);
+}
+function setChatOpen(open) {
+  chatOpen = open;
+  chatPanel.style.display = open ? 'flex' : 'none';
+  chatOpenBtn.style.display = open || !room ? 'none' : 'flex';
+  if (open) {
+    chatUnread = 0;
+    chatBadge.style.display = 'none';
+    scrollChatToBottom();
+  }
+}
+chatOpenBtn.addEventListener('click', () => setChatOpen(true));
+document.getElementById('chat-collapse').addEventListener('click', () => setChatOpen(false));
+
+function addChatMessage(msg, fromHistory) {
+  if (!msg || typeof msg.text !== 'string' || !msg.text) return;
+  const empty = chatList.querySelector('.chat-empty');
+  if (empty) empty.remove();
+  const mine = msg.name === myName;
+  const row = document.createElement('div');
+  row.className = 'chat-row ' + (mine ? 'mine' : 'other');
+  const col = document.createElement('div');
+  col.className = 'chat-col';
+  if (!mine) {
+    const nm = document.createElement('span');
+    nm.className = 'chat-name' + (msg.role === 'admin' ? ' admin' : '');
+    nm.textContent = msg.name || 'Khách';
+    col.appendChild(nm);
+  }
+  const bubble = document.createElement('div');
+  bubble.className = 'chat-bubble';
+  bubble.appendChild(document.createTextNode(msg.text));
+  const tm = document.createElement('span');
+  tm.className = 'chat-time';
+  tm.textContent = fmtClock(msg.ts);
+  bubble.appendChild(tm);
+  col.appendChild(bubble);
+  row.appendChild(col);
+  chatList.appendChild(row);
+  while (chatList.children.length > 50) chatList.removeChild(chatList.firstChild); // khớp giới hạn 50 tin phía server
+  if (chatOpen) scrollChatToBottom();
+  else if (!fromHistory) {
+    chatUnread++;
+    chatBadge.textContent = chatUnread;
+    chatBadge.style.display = 'inline-block';
+  }
+}
+chatForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = chatInput.value.trim();
+  if (!text || !room) return;
+  room.send('chat', { text: text.slice(0, 300) });
+  chatInput.value = '';
+});
+
+/* ============ Báo lỗi / góp ý (lưu trên server) ============ */
+// POST /feedback kèm token phiên (header X-Auth-Token); server tự lấy danh
+// tính từ token. Gửi xong báo "Đã gửi, cảm ơn bạn!" rồi tự đóng form.
+const feedbackBtn = document.getElementById('feedback-btn');
+const feedbackOverlay = document.getElementById('feedback-overlay');
+const feedbackText = document.getElementById('feedback-text');
+const feedbackMsg = document.getElementById('feedback-msg');
+const feedbackSend = document.getElementById('feedback-send');
+function openFeedback() {
+  feedbackMsg.textContent = '';
+  feedbackMsg.className = '';
+  feedbackOverlay.style.display = 'flex';
+}
+function closeFeedback() { feedbackOverlay.style.display = 'none'; }
+feedbackBtn.addEventListener('click', openFeedback);
+document.getElementById('feedback-close').addEventListener('click', closeFeedback);
+feedbackOverlay.addEventListener('click', (e) => { if (e.target === feedbackOverlay) closeFeedback(); });
+feedbackSend.addEventListener('click', async () => {
+  const text = feedbackText.value.trim();
+  if (!text) {
+    feedbackMsg.textContent = 'Bạn chưa nhập nội dung';
+    feedbackMsg.className = 'err';
+    return;
+  }
+  feedbackSend.disabled = true;
+  feedbackMsg.textContent = '';
+  feedbackMsg.className = '';
+  try {
+    const res = await fetch('/feedback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+      body: JSON.stringify({ text: text.slice(0, 1000) }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Gửi thất bại');
+    feedbackText.value = '';
+    feedbackMsg.textContent = 'Đã gửi, cảm ơn bạn!';
+    setTimeout(closeFeedback, 900);
+  } catch (err) {
+    feedbackMsg.textContent = err.message || 'Gửi thất bại — thử lại sau';
+    feedbackMsg.className = 'err';
+  } finally {
+    feedbackSend.disabled = false;
+  }
+});
 
 /* ============ Đồng bộ avatar remote + NPC (khớp state server) ============ */
 const remotes = new Map(); // sessionId -> {av, tx, ty, tz, trot, anim, sitId}
@@ -1438,6 +1643,14 @@ setInterval(() => {
   bal.textContent = money(st.balance); eq.textContent = money(st.equity);
   const open = st.equity - st.balance;
   pn.textContent = money(open); pn.className = open >= 0 ? 'up' : 'down';
+  // Giao dịch tạm tắt (server báo qua state.tradingEnabled): khóa nút
+  // BUY/SELL + nút đóng vị thế, hiện dòng thông báo. Reset TK vẫn dùng được.
+  // LƯU Ý: schema bỏ qua field boolean=false khi đồng bộ nên phải hiểu
+  // "khác true" (false hoặc chưa có) là đang tắt — tắt là mặc định.
+  const tradingOff = st.tradingEnabled !== true;
+  document.getElementById('tp-off').style.display = tradingOff ? 'block' : 'none';
+  document.getElementById('tp-buy').disabled = tradingOff;
+  document.getElementById('tp-sell').disabled = tradingOff;
   const box = document.getElementById('positions');
   let html = '';
   const bySymbol = { XAUUSD: [], EURUSD: [], BTCUSD: [] };
@@ -1445,10 +1658,11 @@ setInterval(() => {
     bySymbol[p.symbol].push({ entry: p.entry, pnl: p.pnl, side: p.side, lots: p.lots, owner: p.owner });
     html += `<div class="pos"><span class="side-${p.side}">${p.side}</span> ${p.symbol} ${p.lots} @ ${fmtPrice(p.symbol, p.entry)}
       <span class="${p.pnl >= 0 ? 'pnl-up' : 'pnl-down'}">${money(p.pnl)}</span>
-      <span style="color:#cbb894">${p.owner}</span><button data-close="${p.id}">Đóng</button></div>`;
+      <span style="color:#cbb894">${p.owner}</span><button data-close="${p.id}"${tradingOff ? ' disabled' : ''}>Đóng</button></div>`;
   });
   box.innerHTML = html || '<div style="color:#cbb894;padding:4px 2px">Chưa có vị thế mở</div>';
   box.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => {
+    if (tradingOff) { tpMsg.textContent = 'Giao dịch đang tạm tắt'; return; }
     if (!proToggle.checked) { tpMsg.textContent = 'Hãy bật Pro mode trước'; return; }
     room.send('closePosition', { id: b.getAttribute('data-close') });
   }));
@@ -1619,10 +1833,8 @@ function loop(now) {
 }
 requestAnimationFrame(loop);
 window.__hallBooted = true;
-// Có token cũ thì vào thẳng; server từ chối (hết hạn) thì connect() tự hiện
-// lại form. Chưa có token -> hiện form đăng nhập ngay.
-if (authToken) connect();
-else showLogin();
+// Không lưu phiên: mỗi lần mở trang đều phải đăng nhập lại.
+showLogin();
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;

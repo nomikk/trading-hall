@@ -34,6 +34,20 @@ const ACCOUNTS = {
 // token (hex 64 ký tự) -> username
 const sessions = new Map();
 
+// Tài khoản test được phép đăng nhập nhanh (không mật khẩu) — KHÔNG gồm admin.
+const TEST_USERNAMES = ['test1', 'test2', 'test3', 'test4', 'test5'];
+
+// Username đang online trong phòng — nguồn sự thật duy nhất, do hallRoom cập
+// nhật khi join/leave; index.js đọc qua accountsStatus() cho trang đăng nhập.
+const onlineUsers = new Set();
+function markOnline(username) { onlineUsers.add(username); }
+function markOffline(username) { onlineUsers.delete(username); }
+function isOnline(username) { return onlineUsers.has(username); }
+function isTestAccount(username) { return TEST_USERNAMES.includes(username); }
+function accountsStatus() {
+  return TEST_USERNAMES.map((u) => ({ username: u, online: onlineUsers.has(u) }));
+}
+
 function verifyPassword(password, stored) {
   try {
     const parts = String(stored).split('$');
@@ -49,6 +63,15 @@ function verifyPassword(password, stored) {
   }
 }
 
+// Cấp token phiên cho 1 username có thật -> { token, displayName, role }.
+function createSession(username) {
+  const acc = ACCOUNTS[username];
+  if (!acc) return null;
+  const token = crypto.randomBytes(32).toString('hex');
+  sessions.set(token, username);
+  return { token, displayName: acc.displayName, role: acc.role };
+}
+
 // Đăng nhập: đúng -> { token, displayName, role }; sai -> null.
 function login(username, password) {
   if (typeof username !== 'string' || typeof password !== 'string') return null;
@@ -59,9 +82,7 @@ function login(username, password) {
     return null;
   }
   if (!verifyPassword(password, acc.hash)) return null;
-  const token = crypto.randomBytes(32).toString('hex');
-  sessions.set(token, username);
-  return { token, displayName: acc.displayName, role: acc.role };
+  return createSession(username);
 }
 
 // Kiểm tra token: hợp lệ -> { username, displayName, role }; không -> null.
@@ -74,4 +95,7 @@ function auth(token) {
   return { username, displayName: acc.displayName, role: acc.role };
 }
 
-module.exports = { login, auth, verifyPassword };
+module.exports = {
+  login, auth, verifyPassword, createSession,
+  markOnline, markOffline, isOnline, isTestAccount, accountsStatus, TEST_USERNAMES,
+};

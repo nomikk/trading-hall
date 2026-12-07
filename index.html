@@ -53,12 +53,41 @@ setTimeout(function () {
       <button id="tp-sell" class="sell">SELL</button>
       <button id="tp-reset" class="ghost">Reset TK</button>
     </div>
+    <div id="tp-off" style="display:none">⏸ Giao dịch đang tạm tắt</div>
     <div id="tp-msg"></div>
     <div id="positions"></div>
   </div>
 
   <button id="sit-btn" style="display:none">🪑 Ngồi</button>
-  <button id="logout-btn" style="display:none">Đăng xuất</button>
+  <button id="logout-btn" style="display:none">🚪 Đăng xuất</button>
+  <button id="feedback-btn" style="display:none">✉️ Báo lỗi</button>
+
+  <div id="feedback-overlay" class="overlay" style="display:none">
+    <div class="overlay-inner closet-inner">
+      <p class="ov-title">✉️ Báo lỗi / góp ý</p>
+      <p class="ov-sub">Thấy lỗi gì, hay muốn góp ý thêm? Gửi thẳng về cho đội phát triển nhé.</p>
+      <textarea id="feedback-text" maxlength="1000" rows="4" placeholder="Mô tả lỗi hoặc góp ý của bạn…"></textarea>
+      <div id="feedback-msg"></div>
+      <div class="fb-actions">
+        <button type="button" class="ov-close-btn" id="feedback-send">Gửi</button>
+        <button type="button" class="ov-close-btn fb-cancel" id="feedback-close">Đóng</button>
+      </div>
+    </div>
+  </div>
+
+  <button id="chat-open-btn" style="display:none">💬 Chat <span id="chat-badge" style="display:none"></span></button>
+  <section id="chat-panel" style="display:none" aria-label="Chat sảnh">
+    <div class="chat-head">
+      <span class="chat-title">💬 Chat sảnh</span>
+      <span class="chat-live"><span class="chat-dot"></span>live</span>
+      <button type="button" id="chat-collapse">Thu gọn</button>
+    </div>
+    <div id="chat-list" role="log" aria-label="Tin nhắn chat sảnh"></div>
+    <form id="chat-form">
+      <input id="chat-input" type="text" placeholder="Nhắn gì đó…" maxlength="300" autocomplete="off" aria-label="Nội dung tin nhắn chat">
+      <button type="submit" id="chat-send" aria-label="Gửi tin nhắn chat">➤</button>
+    </form>
+  </section>
   <div id="joystick" style="display:none"><div id="joy-knob"></div></div>
   <div id="hint">WASD/di chuyển • Kéo chuột để xoay camera • E để tương tác (ngồi, kệ sách, kho dụng cụ)</div>
 
@@ -70,6 +99,9 @@ setTimeout(function () {
       <input id="login-pass" type="password" placeholder="Mật khẩu" autocomplete="current-password" maxlength="128">
       <div id="login-error"></div>
       <button type="submit" id="login-btn">Đăng nhập</button>
+      <div class="quick-divider"><span>hoặc vào nhanh bằng tài khoản test</span></div>
+      <div id="quick-grid"></div>
+      <p class="quick-note">Bấm 1 chạm là vào — tài khoản đang có người dùng sẽ tô đỏ và khóa.</p>
     </form>
   </div>
 
