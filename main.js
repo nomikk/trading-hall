@@ -1,7 +1,6 @@
 // Client hội trường Trading 3D (multiplayer M1).
-// Three.js qua CDN, trạng thái phòng qua Colyseus (cùng origin với server).
+// Three.js bản global (three.min.js) + Colyseus global, cùng origin với server — không dùng module/importmap để tương thích mọi trình duyệt điện thoại.
 // Neo phong cách: 60% gỗ ấm/kem, 30% xám chất liệu, 10% xanh/đỏ Binance + đèn ấm.
-import * as THREE from 'three';
 
 /* ============ Hằng số bố cục (khớp server/layout.js) ============ */
 const CHAIRS = [];
@@ -29,6 +28,7 @@ const PLAYER_COLORS = [0xc96f4a, 0x4a7fc9, 0x7fc94a, 0xc94a7f, 0x4ac9b8, 0xb8c94
 /* ============ Renderer / Scene ============ */
 const canvas = document.getElementById('scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.physicallyCorrectLights = true; // khớp hành vi ánh sáng của three bản mới (bản global r147 mặc định legacy)
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = false;
@@ -545,6 +545,7 @@ function loop(now) {
   renderer.render(scene, camera);
 }
 requestAnimationFrame(loop);
+window.__hallBooted = true;
 connect();
 
 addEventListener('resize', () => {

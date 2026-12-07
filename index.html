@@ -5,10 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Hội trường Trading 3D — Multiplayer</title>
 <link rel="stylesheet" href="style.css">
-<script src="./colyseus.js"></script>
-<script type="importmap">
-{ "imports": { "three": "./three.module.js" } }
+<script>
+window.addEventListener('error', function (e) {
+  var el = document.getElementById('conn-status');
+  if (el && !window.__hallBooted) el.textContent = '🔴 Lỗi chạy trang: ' + (e.message || 'không rõ') + ' — thử mở bằng Safari/Chrome bản mới';
+}, true);
+setTimeout(function () {
+  var el = document.getElementById('conn-status');
+  if (el && !window.__hallBooted) el.textContent = '🔴 Trang không khởi động được trên trình duyệt này — thử mở bằng Safari/Chrome bản mới';
+}, 12000);
 </script>
+<script src="./colyseus.js"></script>
+<script src="./three.min.js"></script>
 </head>
 <body>
 <div id="app">
@@ -53,6 +61,6 @@
   <div id="joystick" style="display:none"><div id="joy-knob"></div></div>
   <div id="hint">WASD/di chuyển • Kéo chuột để xoay camera • E để ngồi/đứng</div>
 </div>
-<script type="module" src="main.js"></script>
+<script src="./main.js"></script>
 </body>
 </html>
