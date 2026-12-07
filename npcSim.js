@@ -8,14 +8,16 @@
 // - NPC không bao giờ làm 2 việc liền nhau: sau mỗi route bắt buộc về nghỉ.
 // - Mục tiêu của route = TOÀN BỘ vật thể loại đó trong sảnh (từ layout.js).
 
-const { CLOSET, STOOLS, CHAIRS, WINDOWS, PLANTS, TABLES, FLOOR_ZONES, floorYAt, standPoint } = require('./layout');
+const { CLOSET, STOOLS, WINDOW_SPOTS, PLANT_SPOTS, TABLE_SPOTS, DINING_SPOTS, CHAIR_SPOTS, STOOL_SPOTS, FLOOR_ZONES, floorYAt } = require('./layout');
 
+// Các điểm đến đều là điểm đứng làm việc nguyên xi của bản Single (đã kèm
+// yaw quay mặt vào vật). Quy ước yaw: mặt trước model là -z (khớp client).
 const ROUTES = [
   { id: 'mop', tool: 'mop', targets: () => FLOOR_ZONES.map((z) => ({ x: z.x, z: z.z })), workSec: [4, 7] },
-  { id: 'chairs', tool: 'cloth', targets: () => CHAIRS.map((c) => standPoint(c, 0.7)), workSec: [2, 4] },
-  { id: 'windows', tool: 'squeegee', targets: () => WINDOWS.map((w) => standPoint(w, 0.9)), workSec: [3, 6] },
-  { id: 'plants', tool: 'watering', targets: () => PLANTS.map((p) => standPoint(p, 0.8)), workSec: [3, 5] },
-  { id: 'tables', tool: 'cloth', targets: () => TABLES.map((t) => standPoint(t, 0.95)), workSec: [2, 4] },
+  { id: 'chairs', tool: 'cloth', targets: () => [...CHAIR_SPOTS, ...STOOL_SPOTS], workSec: [2, 4] },
+  { id: 'windows', tool: 'squeegee', targets: () => WINDOW_SPOTS, workSec: [3, 6] },
+  { id: 'plants', tool: 'watering', targets: () => PLANT_SPOTS, workSec: [3, 5] },
+  { id: 'tables', tool: 'cloth', targets: () => [...TABLE_SPOTS, ...DINING_SPOTS], workSec: [2, 4] },
 ];
 
 const rand = (a, b) => a + Math.random() * (b - a);
@@ -103,7 +105,7 @@ class Npc {
     this.releaseSeat();
     this.route = picked;
     this.state = 'toCloset';
-    this.goTo([{ x: CLOSET.doorX, z: CLOSET.doorZ }, { x: CLOSET.x, z: CLOSET.z }], () => {
+    this.goTo([{ x: CLOSET.x, z: CLOSET.z, yaw: Math.PI / 2 }], () => {
       this.state = 'fetch';
       this.timer = rand(1.2, 2.2);
     });
@@ -116,7 +118,7 @@ class Npc {
     this.goTo(pts, () => {
       // hết điểm -> quay về kho cất dụng cụ
       this.state = 'toClosetReturn';
-      this.goTo([{ x: CLOSET.doorX, z: CLOSET.doorZ }, { x: CLOSET.x, z: CLOSET.z }], () => {
+      this.goTo([{ x: CLOSET.x, z: CLOSET.z, yaw: Math.PI / 2 }], () => {
         this.state = 'store';
         this.timer = rand(1, 1.8);
       });
@@ -175,6 +177,7 @@ class Npc {
     const stepLen = this.speed * dt;
     if (dist <= Math.max(0.08, stepLen)) {
       this.x = target.x; this.z = target.z;
+      if (typeof target.yaw === 'number') this.rotY = target.yaw; // quay mặt vào vật/kho khi tới nơi
       this.queue.shift();
       this._justArrived = true;
       if (!this.queue.length) {
@@ -184,7 +187,7 @@ class Npc {
     } else {
       this.x += (dx / dist) * stepLen;
       this.z += (dz / dist) * stepLen;
-      this.rotY = Math.atan2(dx, dz);
+      this.rotY = Math.atan2(-dx, -dz); // quy ước bản Single: mặt trước model là -z
     }
     this.y = floorYAt(this.x, this.z);
   }

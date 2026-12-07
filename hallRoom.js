@@ -167,7 +167,7 @@ class HallRoom extends Room {
     const p = new Player();
     const raw = (options && typeof options.name === 'string' ? options.name : '').trim().slice(0, 20);
     p.name = raw || 'Khách';
-    p.x = 0; p.y = 0; p.z = 11; p.rotY = Math.PI; p.anim = 'idle'; p.sitId = '';
+    p.x = 0; p.y = 0; p.z = 8; p.rotY = 0; p.anim = 'idle'; p.sitId = ''; // spawn như bản Single: giữa sảnh, quay mặt về sân khấu
     this.state.players.set(client.sessionId, p);
     if (this.feed.ready) client.send('candles', { candles: this.feed.snapshot(), status: this.feed.status });
     console.log(`[hall] ${p.name} vào sảnh (${this.clients.length}/20)`);
