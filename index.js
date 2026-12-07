@@ -9,7 +9,7 @@ const { HallRoom } = require('./hallRoom');
 const PORT = process.env.PORT || 2567;
 
 const app = express();
-app.use(express.static(path.join(__dirname, '..', 'client')));
+app.use(express.static(__dirname));
 app.get('/health', (req, res) => res.json({ ok: true, room: 'hall' }));
 
 const httpServer = http.createServer(app);
