@@ -85,6 +85,13 @@ class HallRoom extends Room {
         if (c) { try { c.send(type, payload); } catch { /* client đã rời */ } }
       },
       broadcast: (type, payload) => this.broadcast(type, payload),
+      // Dữ kiện sống cho Mây trả lời câu hỏi sự thật về sảnh: số NGƯỜI CHƠI
+      // đang online + tên hiển thị (không tính NPC).
+      live: () => {
+        const names = [];
+        this.state.players.forEach((p) => names.push(p.name));
+        return { count: names.length, names };
+      },
     });
 
     this.feed = new Feed();

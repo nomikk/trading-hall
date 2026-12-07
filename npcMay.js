@@ -6,6 +6,13 @@
 // Toàn bộ câu trả lời đi qua MỘT hàm reply(ctx) duy nhất — sau này thay bằng
 // lời gọi API mô hình thì chỉ thay thân hàm này, client/server xung quanh giữ
 // nguyên.
+// Nguyên tắc (Diego chốt 07/12/2026): các file .md là GIỚI HẠN + THÔNG TIN TRA
+// CỨU, không phải kịch bản bám sát từng câu. reply() tách hai nhánh rõ ràng:
+// (a) answerKnown — tra cứu/hành động xác định: menu, order, chỉ đường, dữ
+//     kiện sống của sảnh, giới hạn (LIMITS), thông tin được phép chia sẻ.
+// (b) trò chuyện tự do — hiện tại trả FALLBACK TRUNG THỰC (thừa nhận chưa rõ
+//     ý + gợi ý việc cô làm được), KHÔNG bắn chuyện phiếm đóng hộp lạc đề.
+//     Sau này nhánh (b) là nơi gọi mô hình AI.
 //
 // Cơ chế phiên (kế hoạch mục 9 + 10):
 // - 1 NPC — 1 người trò chuyện; người khác mở phiên -> lỗi 'busy'.
@@ -66,7 +73,8 @@ function memOf(username) {
 /* ================= Chuẩn hóa tiếng Việt để bắt ý ================= */
 function fold(s) {
   return String(s || '').toLowerCase().normalize('NFD')
-    .replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd');
+    .replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd')
+    .replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 /* ================= Menu (ROLE — thuộc làu làu) ================= */
@@ -87,29 +95,54 @@ const MENU = [
 ];
 const MENU_TEXT = 'Menu quầy em: đồ uống có cafe đen đá, nâu đá, bạc xỉu, espresso, latte, cappuccino, trà đào, trà chanh, sinh tố bơ, cacao nóng. Bánh có croissant, mousse chocolate, bánh mì que pate. Anh chọn món nào, em làm liền.';
 
-const TASTES = [
-  { key: 'it duong', label: 'ít đường' },
-  { key: 'khong duong', label: 'không đường' },
-  { key: 'it da', label: 'ít đá' },
-  { key: 'khong da', label: 'không đá' },
-  { key: 'them sua', label: 'thêm sữa' },
-  { key: 'nhieu sua', label: 'nhiều sữa' },
+// Khẩu vị/tính chất đi kèm một món: quét đoạn chữ NGAY SAU món đó (tới trước
+// món kế tiếp). Thứ tự ưu tiên: cụm dài trước, "đá/nóng" đứng riêng sau cùng
+// (vd "latte đá" -> Latte + đá; "nâu đá ít đường" -> món đã gồm "đá" trong
+// tên, đoạn sau chỉ còn "ít đường").
+const TASTE_PATTERNS = [
+  ['khong duong', 'không đường'],
+  ['it duong', 'ít đường'],
+  ['khong da', 'không đá'],
+  ['it da', 'ít đá'],
+  ['them sua', 'thêm sữa'],
+  ['nhieu sua', 'nhiều sữa'],
+  ['da', 'đá'],
+  ['nong', 'nóng'],
 ];
+function tasteIn(seg) {
+  const s = ' ' + seg + ' ';
+  for (const [k, label] of TASTE_PATTERNS) if (s.includes(' ' + k + ' ')) return label;
+  return '';
+}
 
-function findItem(f) {
+// Tìm MỌI món trong menu xuất hiện trong tin nhắn (order nhiều món một lúc):
+// trả [{ name, taste }] theo thứ tự xuất hiện. Ưu tiên key dài để 'nau da'
+// thắng 'nau', và các món không được chồng lấn nhau.
+function findItems(f) {
   const padded = ' ' + f + ' ';
-  let best = null, bestLen = 0;
+  const hits = [];
   for (const item of MENU) {
     for (const k of item.keys) {
-      if (k.length > bestLen && padded.includes(' ' + k + ' ')) { best = item; bestLen = k.length; }
+      let idx = padded.indexOf(' ' + k + ' ');
+      while (idx >= 0) {
+        hits.push({ name: item.name, start: idx + 1, end: idx + 1 + k.length, len: k.length });
+        idx = padded.indexOf(' ' + k + ' ', idx + 1);
+      }
     }
   }
-  return best;
-}
-function findTaste(f) {
-  const padded = ' ' + f + ' ';
-  for (const t of TASTES) if (padded.includes(' ' + t.key + ' ')) return t.label;
-  return '';
+  hits.sort((a, b) => b.len - a.len || a.start - b.start);
+  const taken = [];
+  const chosen = [];
+  for (const h of hits) {
+    if (taken.some(([s, e]) => h.start < e && s < h.end)) continue;
+    taken.push([h.start, h.end]);
+    chosen.push(h);
+  }
+  chosen.sort((a, b) => a.start - b.start);
+  return chosen.map((h, i) => {
+    const segEnd = i + 1 < chosen.length ? chosen[i + 1].start : Math.min(padded.length, h.end + 16);
+    return { name: h.name, taste: tasteIn(padded.slice(h.end, segEnd)) };
+  });
 }
 
 /* ================= Bộ lọc tin vô nghĩa (rẻ, phía server) ================= */
@@ -130,8 +163,10 @@ function isNonsense(text, prevFolded) {
 }
 
 /* ================= Não kịch bản v1 =================
-   reply(ctx) -> { text, end?, item?, taste? }
-   ctx: { text (gốc), f (đã fold), name, mem, turns }
+   reply(ctx) -> { text, end?, items?, serve? }
+   ctx: { text (gốc), f (đã fold), name, mem, turns, live }
+   live: dữ kiện sống của sảnh do hallRoom truyền vào qua hooks.live()
+   ({ count, names } — chỉ tính NGƯỜI CHƠI, không tính NPC), null nếu thiếu.
    Đây là điểm thay thế duy nhất khi nâng lên API mô hình. */
 function greeting(mem, name) {
   if (mem && mem.visits >= 2) {
@@ -144,14 +179,23 @@ function greeting(mem, name) {
   return `Chào ${name}, lần đầu ghé quầy em thì phải. Em là Mây, pha chế ở quầy cafe này. Cần tỉnh táo thì đen đá, muốn nhẹ nhàng thì bạc xỉu.`;
 }
 
-const SMALL_TALK = [
-  'Em nghe đây. Chuyện ở quầy thì em rành, anh cứ nói.',
-  'Chuyện đó em chưa rõ lắm. Anh kể thêm cũng được, em nghe.',
-  'Ở quầy này mỗi ngày em gặp đủ chuyện vui. Anh hay ghé sảnh vào giờ nào nhất?',
-  'Em vừa tưới chậu cây ở quầy xong, nó mới ra thêm một lá mới. Anh có thích cây cối không?',
+// Nhánh (b) hiện tại: fallback trung thực khi không bắt được ý nào thuộc
+// vùng tra cứu/hành động. TUYỆT ĐỐI không bắn chuyện phiếm đóng hộp lạc đề
+// (câu chuyện cây cối ở bản cũ chính là lỗi Diego bắt được 07/12/2026).
+const FALLBACKS = [
+  'Câu đó em chưa rõ ý anh. Anh nói rõ hơn một chút — còn gọi món, xem menu, hay hỏi đường trong sảnh thì em giúp được ngay.',
+  'Em chưa hiểu ý anh lắm. Mình quay lại chuyện quầy: anh gọi món, xem menu, hay cần em chỉ đường tới chỗ nào trong sảnh?',
 ];
 
 function reply(ctx) {
+  const known = answerKnown(ctx);
+  if (known) return known;
+  // Nhánh (b) trò chuyện tự do: sau này thay bằng lời gọi mô hình AI.
+  return { text: FALLBACKS[Math.abs(ctx.turns) % FALLBACKS.length] };
+}
+
+// Nhánh (a): tra cứu / hành động xác định. Không khớp ý nào -> null.
+function answerKnown(ctx) {
   const { f, name, mem, turns } = ctx;
   const has = (...words) => words.some((w) => f.includes(w));
 
@@ -160,15 +204,20 @@ function reply(ctx) {
     return { text: 'Anh đi cẩn thận. Khi nào rảnh ghé quầy em.', end: true };
   }
 
-  // Gọi món có trong menu -> xác nhận + ghi nhớ (kèm khẩu vị nếu có)
-  const item = findItem(f);
-  if (item) {
-    const taste = findTaste(f);
-    const same = mem && mem.lastItem === item.name && (!taste || mem.lastTaste === taste);
-    const text = same
-      ? `${item.name}${taste ? ' ' + taste : ''} — vẫn như cũ. Để em làm liền.`
-      : `${item.name}${taste ? ' ' + taste : ''}, có ngay. Anh ngồi đợi em một chút.`;
-    return { text, item: item.name, taste, serve: true };
+  // Gọi món: xác nhận ĐỦ mọi món trong tin nhắn (kèm khẩu vị từng món) +
+  // ghi nhớ. "1 bánh mỳ que với 1 latte đá" -> cả hai món đều được nhắc,
+  // không nuốt món nào.
+  const found = findItems(f);
+  if (found.length) {
+    const parts = found.map((x) => x.name + (x.taste ? ' ' + x.taste : ''));
+    const list = parts.length === 1 ? parts[0]
+      : parts.slice(0, -1).join(', ') + ' với ' + parts[parts.length - 1];
+    const sameSingle = found.length === 1 && mem && mem.lastItem === found[0].name
+      && (!found[0].taste || mem.lastTaste === found[0].taste);
+    const text = sameSingle
+      ? `${list} — vẫn như cũ. Để em làm liền.`
+      : `${list}, có ngay. Anh ngồi đợi em một chút.`;
+    return { text, items: found, serve: true };
   }
 
   // Hỏi món tủ / gợi ý
@@ -193,12 +242,25 @@ function reply(ctx) {
     return { text: 'Anh muốn gọi món nào? Anh nói tên món trong menu, em làm ngay.' };
   }
 
-  // Khách đang buồn / vừa thua -> an ủi chín chắn, KHÔNG mời nước mặc định
-  if (has('thua', 'chay tai khoan', 'chay het', 'mat het', 'cat lo', 'tiec qua')) {
-    return { text: 'Vậy thì nghỉ tí đi anh. Đừng cố quá mà không suy nghĩ thấu đáo.' };
+  // Khách vừa thua lỗ -> an ủi chín chắn. Phrasing dưới đây là THAM CHIẾU từ
+  // hồ sơ đã duyệt (không phải kịch bản phải bám từng chữ): khuyên nghỉ + một
+  // câu thấu đáo, KHÔNG mời nước mặc định, KHÔNG tư vấn. 2 biến thể xoay vòng
+  // theo lượt để đỡ lặp máy móc.
+  if (/\b(thua|chay|am)\b/.test(f) || /\b(lo|mat) (qua|roi|nang|lam|het)\b/.test(f)
+    || has('cat lo', 'toang roi', 'do het')) {
+    const variants = [
+      'Vậy thì nghỉ tí đi anh. Đừng cố quá mà không suy nghĩ thấu đáo.',
+      'Ngày không suôn sẻ thì dừng sớm một chút cũng tốt. Anh ngồi nghỉ đi, đầu óc thoải mái rồi tính tiếp.',
+    ];
+    return { text: variants[Math.abs(turns) % variants.length] };
   }
-  if (has('buon', 'chan qua', 'met qua', 'ap luc', 'stress', 'do het ca', 'toang')) {
-    return { text: 'Em không theo dõi mấy cái đó nên không hiểu hết, mà thấy anh không vui là em biết rồi. Mình nghỉ một lúc đi anh.' };
+  // Khách buồn / mệt / chán / xui (chưa hẳn chuyện thua lỗ)
+  if (has('buon', 'ap luc', 'stress') || /\b(chan|met|duoi|xui) (qua|lam|moi)\b/.test(f) || /\bnan\b/.test(f)) {
+    const variants = [
+      'Em không theo dõi mấy cái đó nên không hiểu hết, mà thấy anh không vui là em biết rồi. Mình nghỉ một lúc đi anh.',
+      'Mình nghỉ một lúc đi anh. Người đang mệt thì làm gì cũng khó suôn sẻ.',
+    ];
+    return { text: variants[Math.abs(turns) % variants.length] };
   }
 
   // Hỏi chuyện đầu tư / giá -> né đúng LIMITS
@@ -246,6 +308,28 @@ function reply(ctx) {
     return { text: 'Em là AI của sảnh này. Nhưng cafe thì em pha đàng hoàng.' };
   }
 
+  // Câu hỏi SỰ THẬT về sảnh -> trả lời bằng dữ kiện sống (hooks.live từ
+  // hallRoom: số NGƯỜI CHƠI đang online + tên hiển thị), không bịa.
+  if (has('dong nguoi', 'dong khong', 'co dong', 'sanh dong', 'sanh vang', 'vang khong',
+    'bao nhieu nguoi', 'may nguoi', 'co ai trong sanh', 'ai dang o sanh', 'ai dang choi', 'co nhung ai')) {
+    const live = ctx.live;
+    if (live && live.count > 0) {
+      const others = (live.names || []).filter((n) => n !== name);
+      if (others.length === 0) {
+        return { text: 'Giờ sảnh vắng, mới có mình anh ghé thôi. Anh ngồi chơi, cần gì cứ gọi em.' };
+      }
+      if (live.count <= 4) {
+        return { text: `Sảnh đang có ${live.count} người chơi. Ngoài anh còn có ${others.join(', ')}. Chưa đông lắm đâu anh.` };
+      }
+      return { text: `Hôm nay sảnh đông, đang có ${live.count} người chơi trong sảnh. Anh cần gì cứ gọi em.` };
+    }
+    return { text: 'Em đứng ở quầy nên không đếm hết được. Anh nhìn quanh sảnh là thấy ngay.' };
+  }
+  if (has('may gio', 'gio la may', 'bay gio la may')) {
+    const t = new Date().toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', hour12: false });
+    return { text: `Giờ là ${t} rồi anh.` };
+  }
+
   // Chỉ đường trong sảnh (theo WORLD)
   if (has('ke sach', 'doc sach', 'sach o dau')) {
     return { text: 'Kệ sách ở khu lounge phía đông, cạnh mấy ghế sofa. Anh tới gần kệ rồi bấm E là mở xem được.' };
@@ -281,8 +365,9 @@ function reply(ctx) {
     return { text: 'Anh khen là em vui rồi. Lần sau ghé, em pha y như vậy.' };
   }
 
-  // Mặc định: chém gió nhẹ, đúng giọng — xoay vòng theo lượt
-  return { text: SMALL_TALK[Math.abs(turns) % SMALL_TALK.length] };
+  // Không khớp ý nào thuộc vùng tra cứu/hành động -> null, để reply() xử lý
+  // bằng nhánh (b).
+  return null;
 }
 
 /* ================= Quản lý phiên ================= */
@@ -407,10 +492,12 @@ function createMay(hooks) {
     s.lastFolded = f;
 
     const mem = memOf(s.username);
-    const r = reply({ text, f, name: s.name, mem, turns: s.turns });
-    if (r.item) {
-      mem.lastItem = r.item;
-      mem.lastTaste = r.taste || '';
+    const live = typeof hooks.live === 'function' ? hooks.live() : null;
+    const r = reply({ text, f, name: s.name, mem, turns: s.turns, live });
+    if (r.items && r.items.length) {
+      const last = r.items[r.items.length - 1];
+      mem.lastItem = last.name;
+      mem.lastTaste = last.taste || '';
       mem.lastVisit = new Date().toISOString();
       saveMemory();
     }

@@ -303,6 +303,30 @@ async function main() {
     const repPrice = await waitFor(() => npcA.replies.find((r) => /không rành/.test(r.text || '')), 8000, 'Mây né câu hỏi giá').catch(() => null);
     check('Mây: hỏi giá vàng -> né đúng mẫu LIMITS', !!repPrice && /màn hình|pro/.test(repPrice.text), repPrice ? repPrice.text : '');
 
+    // HỒI QUY (Diego test live 07/12/2026): order 2 món trong 1 tin nhắn ->
+    // phải xác nhận ĐỦ cả hai món (bản cũ nuốt mất latte đá)
+    roomA.send('npc:say', { text: 'Cho anh 1 bánh mỳ que với 1 latte đá' });
+    const repMulti = await waitFor(() => npcA.replies.find((r) => /bánh mì que/i.test(r.text || '') && /latte/i.test(r.text || '')), 8000, 'Mây xác nhận đủ 2 món').catch(() => null);
+    check('Mây (hồi quy): order 2 món 1 tin -> xác nhận đủ bánh mì que + latte đá', !!repMulti, repMulti ? repMulti.text : '');
+
+    // HỒI QUY: hỏi sảnh đông -> trả lời bằng DỮ KIỆN SỐNG (lúc này A+B = 2
+    // người chơi, người còn lại là test2), không lạc đề chuyện cây cối
+    roomA.send('npc:say', { text: 'Nay sảnh đông người tới chơi không' });
+    const repCrowd = await waitFor(() => npcA.replies.find((r) => /2 người chơi/.test(r.text || '') && /test2/.test(r.text || '')), 8000, 'Mây trả lời số người trong sảnh').catch(() => null);
+    check('Mây (hồi quy): hỏi sảnh đông -> nêu đúng số người sống + tên người còn lại', !!repCrowd, repCrowd ? repCrowd.text : '');
+
+    // HỒI QUY: "Nay lỗ quá" -> thuộc nhóm câu an ủi đã duyệt trong hồ sơ
+    roomA.send('npc:say', { text: 'Nay lỗ quá' });
+    const repLoss = await waitFor(() => npcA.replies.find((r) => /nghỉ tí đi anh|dừng sớm một chút/.test(r.text || '')), 8000, 'Mây an ủi khách lỗ').catch(() => null);
+    check('Mây (hồi quy): "Nay lỗ quá" -> câu an ủi đã duyệt', !!repLoss, repLoss ? repLoss.text : '');
+
+    // HỒI QUY: câu ngoài vùng phủ -> fallback giữ nhịp trung thực (thừa nhận
+    // chưa rõ ý + gợi ý việc cô làm được), KHÔNG bắn chuyện phiếm lạc đề
+    roomA.send('npc:say', { text: 'Em có biết bơi không?' });
+    const repOff = await waitFor(() => npcA.replies.find((r) => /chưa (rõ|hiểu) ý/.test(r.text || '')), 8000, 'Mây fallback trung thực').catch(() => null);
+    check('Mây (hồi quy): câu ngoài vùng phủ -> fallback trung thực, không lạc đề cây cối',
+      !!repOff && !/cây/.test(repOff.text), repOff ? repOff.text : '');
+
     // A gửi tin vô nghĩa -> Mây nhắc khéo bằng câu đùa admin (lần đầu)
     roomA.send('npc:say', { text: 'zzzzzzzzzz' });
     const repSpam = await waitFor(() => npcA.replies.find((r) => /admin/.test(r.text || '')), 8000, 'Mây nhắc spam').catch(() => null);
