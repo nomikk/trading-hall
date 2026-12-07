@@ -1,6 +1,8 @@
-// Test tự động cho bản multiplayer M1:
+// Test tự động cho bản multiplayer M1 + auth M2:
 // 1) Spawn server trên cổng riêng 2577.
-// 2) Hai client Colyseus (A, B) cùng vào phòng "hall".
+// 2) Đăng nhập POST /login (test1 cho A, test2 cho B) lấy token; sai mật
+//    khẩu phải bị 401; join không token phải bị từ chối.
+// 3) Hai client Colyseus (A, B) mang token cùng vào phòng "hall".
 // 3) A di chuyển -> khẳng định B nhận được state của A với tọa độ mới.
 // 4) Khẳng định nhận được nến M15 cho cả 3 mã XAUUSD/EURUSD/BTCUSD.
 // 5) Khẳng định state có đúng 3 NPC.
@@ -59,25 +61,51 @@ async function main() {
     })();
     check('Server boot + /health OK', true);
 
+    // --- Auth: đăng nhập lấy token; sai mật khẩu -> 401 ---
+    const login = async (username, password) => {
+      const r = await fetch(`http://localhost:${PORT}/login`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      });
+      return { status: r.status, body: await r.json().catch(() => ({})) };
+    };
+    const loginA = await login('test1', 'test1');
+    const loginB = await login('test2', 'test2');
+    check('POST /login test1/test2 -> 200 + token', loginA.status === 200 && !!loginA.body.token
+      && loginB.status === 200 && !!loginB.body.token,
+      `A: role=${loginA.body.role}, name=${loginA.body.displayName}`);
+    const loginBad = await login('test1', 'sai-mat-khau');
+    check('POST /login sai mật khẩu -> 401', loginBad.status === 401, `status=${loginBad.status}`);
+
     const clientA = new Client(ENDPOINT);
     const clientB = new Client(ENDPOINT);
-    const roomA = await clientA.joinOrCreate('hall', { name: 'TesterA' });
-    const roomB = await clientB.joinOrCreate('hall', { name: 'TesterB' });
+
+    // Join không token phải bị server từ chối (onAuth)
+    let noTokenRejected = false;
+    try {
+      const clientC = new Client(ENDPOINT);
+      const roomC = await clientC.joinOrCreate('hall', {});
+      await roomC.leave();
+    } catch { noTokenRejected = true; }
+    check('Join không token bị từ chối', noTokenRejected);
+
+    const roomA = await clientA.joinOrCreate('hall', { token: loginA.body.token });
+    const roomB = await clientB.joinOrCreate('hall', { token: loginB.body.token });
     check('2 client vào được phòng hall', !!roomA && !!roomB);
 
-    // B phải thấy A trong state
+    // B phải thấy A trong state — tên lấy từ tài khoản (test1), không phải tên tự khai
     const seenByB = await waitFor(() => {
       let found = null;
-      roomB.state.players.forEach((p, id) => { if (p.name === 'TesterA') found = { id, p }; });
+      roomB.state.players.forEach((p, id) => { if (p.name === 'test1') found = { id, p }; });
       return found;
     }, 10000, 'B thấy A');
-    check('B nhận được player state của A', !!seenByB);
+    check('B nhận được player state của A', !!seenByB, seenByB ? `role=${seenByB.p.role}` : '');
 
     // A di chuyển -> B thấy tọa độ mới
     roomA.send('move', { x: 3.25, y: 0, z: -2.5, rotY: 1.1, anim: 'run', sitId: '' });
     const moved = await waitFor(() => {
       let p = null;
-      roomB.state.players.forEach((pl) => { if (pl.name === 'TesterA') p = pl; });
+      roomB.state.players.forEach((pl) => { if (pl.name === 'test1') p = pl; });
       return p && Math.abs(p.x - 3.25) < 0.01 && Math.abs(p.z + 2.5) < 0.01 ? p : null;
     }, 10000, 'B thấy A di chuyển');
     check('B thấy A ở tọa độ mới (3.25, -2.5)', !!moved, moved ? `anim=${moved.anim}` : '');
@@ -117,7 +145,7 @@ async function main() {
     roomA.send('placeOrder', { symbol: 'XAUUSD', side: 'BUY', lots: 0.10 });
     const posSeen = await waitFor(() => {
       let found = null;
-      roomB.state.positions.forEach((p) => { if (p.symbol === 'XAUUSD' && p.owner === 'TesterA') found = p; });
+      roomB.state.positions.forEach((p) => { if (p.symbol === 'XAUUSD' && p.owner === 'test1') found = p; });
       return found;
     }, 10000, 'B thấy vị thế của A');
     check('B thấy vị thế paper của A trong state dùng chung', !!posSeen,

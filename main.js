@@ -313,13 +313,13 @@ function drawBanner(g, text) {
   const label = !text || text.trim() === '' ? 'HỘI TRƯỜNG TRADING' : text;
   g.fillText(label.slice(0, 42), 512, 66);
 }
-function makeTextSprite(text) {
+function makeTextSprite(text, color = '#ffffff') {
   const c = document.createElement('canvas');
   c.width = 512; c.height = 128;
   const g = c.getContext('2d');
   g.fillStyle = 'rgba(11,15,22,0.72)';
   g.beginPath(); g.roundRect((512 - 380) / 2, 24, 380, 72, 36); g.fill();
-  g.fillStyle = '#f2b33d'; g.font = "700 44px 'Avenir Next','Trebuchet MS',system-ui,sans-serif";
+  g.fillStyle = color; g.font = "700 44px 'Avenir Next','Trebuchet MS',system-ui,sans-serif";
   g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText(text, 256, 62);
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthWrite: false }));
@@ -909,7 +909,7 @@ function drawChart(sym, candles, price, positions) {
 
 /* ============ Avatar (port AVATAR_STANDARD + đồng phục NPC của bản Single) ============ */
 // Model quay mặt về -z khi rotation.y = 0 (mũ có vành phía -z).
-function makeAvatar({ name, uniform = false, npc = false, scale = 1 }) {
+function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor = null }) {
   const g = new THREE.Group();
   const skin = mat(AV.colors.skin, 0.6);
   const shirt = uniform ? mat(0x2f4256, 0.85) : mat(AV.colors.shirt, 0.9); // NPC: áo navy trầm
@@ -946,7 +946,8 @@ function makeAvatar({ name, uniform = false, npc = false, scale = 1 }) {
   cap.position.y = AV.headY + 0.05;
   const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.34, 0.05, 14), capM);
   brim.position.set(0, AV.headY + 0.12, -0.22);
-  const tag = makeTextSprite(String(name || '').slice(0, 16));
+  // Màu nhãn tên: NPC vàng đồng (như cũ), admin ĐỎ tươi, member trắng.
+  const tag = makeTextSprite(String(name || '').slice(0, 16), npc ? '#f2b33d' : (nameColor || '#ffffff'));
   if (npc) tag.scale.set(1.9, 0.48, 1);
   tag.position.y = 2.45;
   const blob = new THREE.Mesh(
@@ -1110,21 +1111,80 @@ function poseNpc(av, state, t, moving) {
   void working;
 }
 
-/* ============ Kết nối Colyseus (giữ nguyên của bản multiplayer) ============ */
+/* ============ Đăng nhập + kết nối Colyseus ============ */
+// Phải đăng nhập mới vào được sảnh: POST /login lấy token (lưu localStorage
+// 'hall_token'), join phòng kèm token — server kiểm tra ở onAuth và lấy
+// tên/role TỪ TÀI KHOẢN. Token chết (server restart) -> xóa, hiện lại form.
 const statusEl = document.getElementById('conn-status');
 const countEl = document.getElementById('player-count');
-let myName = localStorage.getItem('hall_display_name');
-if (!myName) {
-  myName = (prompt('Tên hiển thị của bạn trong hội trường?', '') || 'Khách').trim().slice(0, 20) || 'Khách';
-  localStorage.setItem('hall_display_name', myName);
-}
+const loginOverlay = document.getElementById('login-overlay');
+const loginForm = document.getElementById('login-form');
+const loginError = document.getElementById('login-error');
+const loginBtn = document.getElementById('login-btn');
+const logoutBtn = document.getElementById('logout-btn');
+let myName = 'Khách';
+let myRole = 'member';
+let authToken = localStorage.getItem('hall_token') || '';
 let room = null;
 const endpoint = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+
+function showLogin(msg) {
+  loginError.textContent = msg || '';
+  loginOverlay.style.display = 'flex';
+  logoutBtn.style.display = 'none';
+  statusEl.textContent = '🔒 Chưa đăng nhập';
+}
+function hideLogin() {
+  loginOverlay.style.display = 'none';
+}
+
+loginForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const username = document.getElementById('login-user').value.trim();
+  const password = document.getElementById('login-pass').value;
+  if (!username || !password) { loginError.textContent = 'Nhập đủ tên đăng nhập và mật khẩu'; return; }
+  loginBtn.disabled = true;
+  loginError.textContent = '';
+  try {
+    const res = await fetch('/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.token) throw new Error(data.error || 'Đăng nhập thất bại');
+    authToken = data.token;
+    localStorage.setItem('hall_token', authToken);
+    myName = data.displayName || username;
+    myRole = data.role || 'member';
+    if (document.activeElement) document.activeElement.blur();
+    await connect();
+  } catch (err) {
+    loginError.textContent = err.message || 'Đăng nhập thất bại';
+  } finally {
+    loginBtn.disabled = false;
+  }
+});
+
+logoutBtn.addEventListener('click', () => {
+  localStorage.removeItem('hall_token');
+  authToken = '';
+  location.reload();
+});
+
 async function connect() {
   try {
     const client = new Colyseus.Client(endpoint);
-    room = await client.joinOrCreate('hall', { name: myName });
-    statusEl.textContent = '🟢 Đã kết nối — ' + myName;
+    room = await client.joinOrCreate('hall', { token: authToken });
+    // Tên + role thật lấy từ player của chính mình trong state server.
+    const selfP = room.state && room.state.players ? room.state.players.get(room.sessionId) : null;
+    if (selfP) { myName = selfP.name || myName; myRole = selfP.role || myRole; }
+    statusEl.textContent = '🟢 Đã kết nối — ' + myName + (myRole === 'admin' ? ' (admin)' : '');
+    hideLogin();
+    logoutBtn.style.display = 'block';
+    if (!me) {
+      me = { av: makeAvatar({ name: myName, nameColor: myRole === 'admin' ? '#ff3b30' : undefined }) };
+      me.av.group.position.set(state.pos.x, state.pos.y, state.pos.z);
+    }
     room.onMessage('candles', (msg) => {
       for (const s of SYMBOLS) if (msg.candles[s]) candleData[s] = msg.candles[s];
       feedStatus = msg.status || {};
@@ -1132,15 +1192,18 @@ async function connect() {
     room.onMessage('tradeError', (msg) => { tpMsg.textContent = msg.msg || 'Lỗi lệnh'; });
     room.onLeave(() => { statusEl.textContent = '🔴 Mất kết nối — tải lại trang để vào lại'; });
   } catch (e) {
-    statusEl.textContent = '🔴 Không kết nối được server: ' + e.message;
+    room = null;
     console.error(e);
+    // Token hết hạn/không hợp lệ -> xóa và bắt đăng nhập lại.
+    if (authToken) { localStorage.removeItem('hall_token'); authToken = ''; }
+    showLogin('Phiên đăng nhập đã hết hạn — đăng nhập lại nhé');
   }
 }
 
 /* ============ Người chơi local + điều khiển (port từ bản Single) ============ */
 // Spawn (0,0,8) quay mặt về sân khấu; camera bắt đầu ngay sau lưng nhân vật
 // (camYaw 0) nên mở app là thấy cả sảnh + 3 màn hình.
-const me = { av: makeAvatar({ name: myName }) };
+let me = null; // avatar của mình — chỉ tạo sau khi đăng nhập xong (trong connect())
 const state = {
   pos: new THREE.Vector3(0, 0, 8),
   vy: 0, yaw: 0, camYaw: 0, camPitch: 0.34,
@@ -1209,6 +1272,113 @@ function nearestSeat() {
   return best;
 }
 
+/* ============ Tương tác phím E thống nhất ============ */
+// Mọi tương tác dùng chung 1 phím E + 1 nút bấm trên màn hình: hệ thống chọn
+// tương tác GẦN NHẤT trong bán kính ~2.2m và đổi nhãn gợi ý theo ngữ cảnh.
+// Điểm tương tác: kệ sách (14.6, ~17 — mặt trước kệ ở z≈17.6, tường nam) và
+// kho dụng cụ (-17.55, -13.8 — khớp CLOSET trong server/layout.js).
+const INTERACT_RADIUS = 2.2;
+const INTERACTABLES = [
+  { type: 'shelf', x: 14.6, z: 16.9, label: '📚 E · Xem kệ sách' },
+  { type: 'closet', x: -17.55, z: -13.8, label: '🧰 E · Kho dụng cụ' },
+];
+function nearestInteractable() {
+  if (state.sitting) return { type: 'stand', label: '🚶 E · Đứng dậy' };
+  let best = null, bd = INTERACT_RADIUS;
+  const seat = nearestSeat();
+  if (seat) {
+    best = { type: 'seat', seat, label: '🪑 E · Ngồi' };
+    bd = Math.hypot(seat.x - state.pos.x, seat.z - state.pos.z);
+  }
+  for (const it of INTERACTABLES) {
+    const d = Math.hypot(it.x - state.pos.x, it.z - state.pos.z);
+    if (d < bd) { bd = d; best = it; }
+  }
+  return best;
+}
+
+// ---- Overlay kệ sách: 5 cuốn xòe rẽ quạt như bản Single (BOOKS chép nguyên
+// dữ liệu bìa/giới thiệu từ Hall3D.tsx của bản Single) ----
+const BOOKS = [
+  {
+    title: 'Lý Thuyết Sóng Elliott', sub: 'Nguyên lý sóng · Fibonacci',
+    desc: 'Đếm sóng đẩy 1-2-3-4-5 và sóng điều chỉnh A-B-C — khung lý thuyết cho mọi nhịp hồi của vàng.',
+    glyph: '∿∿∿', bg: 'linear-gradient(160deg,#2e3d49,#46586a 55%,#1f2b36)', ink: '#eaf3ff', accent: '#c8d6df',
+  },
+  {
+    title: 'Cửu Âm Chân Kinh', sub: 'Bí kíp võ học thượng thừa',
+    desc: 'Tổng cương võ học thiên hạ: muốn thắng thị trường, trước hết phải thắng chính mình.',
+    glyph: '九陰真經', bg: 'linear-gradient(160deg,#2b0f14,#571d24 55%,#1c090c)', ink: '#f7e3b0', accent: '#e8b64c',
+  },
+  {
+    title: 'Tử Vi Đoán Vận Mệnh', sub: 'Lá số · cung mệnh · vận hạn',
+    desc: 'An sao, lập lá số, đoán vận mệnh — hôm nay cung Tài Bạch sáng hay tối, hợp long hay short?',
+    glyph: '✦ ✧ ✦', bg: 'linear-gradient(160deg,#38202f,#57324a 55%,#241019)', ink: '#efe6ff', accent: '#d9a8c6',
+  },
+  {
+    title: 'Ichimoku Toàn Tập', sub: 'Mây Kumo · Tenkan · Kijun',
+    desc: 'Nhìn xuyên mây Kumo để thấy xu hướng, hỗ trợ và kháng cự trong một cái liếc mắt.',
+    glyph: '雲', bg: 'linear-gradient(160deg,#0d3f3a,#14665c 55%,#082a27)', ink: '#e2fff8', accent: '#5fe3c8',
+  },
+  {
+    title: 'Kinh Dịch Luận Thị Trường', sub: '64 quẻ soi chu kỳ giá',
+    desc: 'Quẻ biến theo thời, thị trường cũng vậy: thịnh cực tất suy, bĩ cực thái lai — thuận thế mà đi.',
+    glyph: '☰ ☱ ☲', bg: 'linear-gradient(160deg,#4a3208,#7a5514 55%,#2e1f04)', ink: '#fdf3d0', accent: '#f2cd6b',
+  },
+];
+const shelfOverlay = document.getElementById('shelf-overlay');
+const closetOverlay = document.getElementById('closet-overlay');
+let shelfOpen = false, closetOpen = false, selBook = 2;
+function renderBookFan() {
+  const fan = document.getElementById('book-fan');
+  fan.innerHTML = '';
+  BOOKS.forEach((b, i) => {
+    const spread = (i - (BOOKS.length - 1) / 2) * 15;
+    const sel = i === selBook;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'book-card';
+    btn.setAttribute('aria-label', 'Sách ' + b.title);
+    btn.style.background = b.bg;
+    btn.style.color = b.ink;
+    btn.style.borderLeft = `5px solid ${b.accent}`;
+    btn.style.transform = `translateX(calc(-50% + ${spread * 2.6}px)) rotate(${spread}deg) translateY(${sel ? -22 : 0}px) scale(${sel ? 1.07 : 1})`;
+    btn.style.zIndex = sel ? 30 : 10 + i;
+    const glyph = document.createElement('span');
+    glyph.className = 'book-glyph'; glyph.style.color = b.accent; glyph.textContent = b.glyph;
+    const name = document.createElement('span');
+    name.className = 'book-name'; name.textContent = b.title;
+    const sub = document.createElement('span');
+    sub.className = 'book-sub2'; sub.textContent = b.sub;
+    const rule = document.createElement('span');
+    rule.className = 'book-rule'; rule.style.background = b.accent;
+    const foot = document.createElement('span');
+    foot.className = 'book-foot'; foot.textContent = 'Hội trường Trading';
+    const inner = document.createElement('span');
+    inner.className = 'book-in';
+    inner.append(glyph, name, sub, rule, foot);
+    btn.appendChild(inner);
+    btn.addEventListener('click', () => { selBook = i; renderBookFan(); });
+    fan.appendChild(btn);
+  });
+  const b = BOOKS[selBook];
+  const detail = document.getElementById('book-detail');
+  detail.innerHTML = '';
+  const dt = document.createElement('p');
+  dt.className = 'book-detail-title'; dt.style.color = b.accent; dt.textContent = b.title;
+  const dd = document.createElement('p');
+  dd.className = 'book-detail-desc'; dd.textContent = b.desc;
+  detail.append(dt, dd);
+}
+function openShelf() { shelfOpen = true; renderBookFan(); shelfOverlay.style.display = 'flex'; }
+function closeShelf() { shelfOpen = false; shelfOverlay.style.display = 'none'; }
+function openCloset() { closetOpen = true; closetOverlay.style.display = 'flex'; }
+function closeCloset() { closetOpen = false; closetOverlay.style.display = 'none'; }
+document.getElementById('shelf-close').addEventListener('click', closeShelf);
+document.getElementById('closet-close').addEventListener('click', closeCloset);
+shelfOverlay.addEventListener('click', (e) => { if (e.target === shelfOverlay) closeShelf(); });
+closetOverlay.addEventListener('click', (e) => { if (e.target === closetOverlay) closeCloset(); });
+
 /* ============ Panel trade (giữ nguyên của bản multiplayer) ============ */
 const tpMsg = document.getElementById('tp-msg');
 const proToggle = document.getElementById('pro-toggle');
@@ -1237,7 +1407,7 @@ function syncRemotes() {
     seen.add(sessionId);
     let r = remotes.get(sessionId);
     if (!r) {
-      r = { av: makeAvatar({ name: p.name }), tx: p.x, ty: p.y, tz: p.z, trot: p.rotY, anim: 'idle', sitId: '' };
+      r = { av: makeAvatar({ name: p.name, nameColor: p.role === 'admin' ? '#ff3b30' : undefined }), tx: p.x, ty: p.y, tz: p.z, trot: p.rotY, anim: 'idle', sitId: '' };
       remotes.set(sessionId, r);
     }
     r.tx = p.x; r.ty = p.y; r.tz = p.z; r.trot = p.rotY; r.anim = p.anim; r.sitId = p.sitId;
@@ -1295,23 +1465,31 @@ function loop(now) {
 
   if (!reducedMotion) for (const fan of fanGroups) fan.rotation.y += dt * 2.6;
 
-  // Tương tác ngồi / đứng dậy — mọi ghế trong SEATS đều ngồi được
+  // Tương tác phím E thống nhất: overlay đang mở thì E đóng lại; ngược lại
+  // kích hoạt tương tác gần nhất (ngồi/đứng dậy, kệ sách, kho dụng cụ).
   if (input.interact) {
     input.interact = false;
-    if (state.sitting) {
-      const seat = state.sitting;
-      state.sitting = null;
-      state.pos.set(
-        seat.x + Math.sin(seat.yaw) * seat.standBack,
-        state.pos.y,
-        seat.z + Math.cos(seat.yaw) * seat.standBack,
-      );
-    } else {
-      const seat = nearestSeat();
-      if (seat) {
-        state.sitting = seat;
-        state.pos.set(seat.x, state.pos.y, seat.z);
-        state.vy = 0;
+    if (me) {
+      if (shelfOpen) closeShelf();
+      else if (closetOpen) closeCloset();
+      else {
+        const it = nearestInteractable();
+        if (it) {
+          if (it.type === 'stand') {
+            const seat = state.sitting;
+            state.sitting = null;
+            state.pos.set(
+              seat.x + Math.sin(seat.yaw) * seat.standBack,
+              state.pos.y,
+              seat.z + Math.cos(seat.yaw) * seat.standBack,
+            );
+          } else if (it.type === 'seat') {
+            state.sitting = it.seat;
+            state.pos.set(it.seat.x, state.pos.y, it.seat.z);
+            state.vy = 0;
+          } else if (it.type === 'shelf') openShelf();
+          else if (it.type === 'closet') openCloset();
+        }
       }
     }
   }
@@ -1366,28 +1544,39 @@ function loop(now) {
     state.vy = 0;
   }
 
-  // Avatar local
-  const sitY = state.sitting ? state.sitting.sitY : 0;
-  me.av.group.position.set(state.pos.x, state.pos.y + sitY, state.pos.z);
-  let cur = me.av.group.rotation.y;
-  let target = state.yaw;
-  while (target - cur > Math.PI) target -= Math.PI * 2;
-  while (target - cur < -Math.PI) target += Math.PI * 2;
-  me.av.group.rotation.y = cur + (target - cur) * Math.min(1, dt * 12);
-  posePlayer(me.av, state.sitting ? 'sit' : (moving ? 'run' : 'idle'), t, moving);
-  me.av.blob.position.y = 0.02 + g2 - me.av.group.position.y;
+  // Avatar local (chưa đăng nhập thì chưa có avatar)
+  if (me) {
+    const sitY = state.sitting ? state.sitting.sitY : 0;
+    me.av.group.position.set(state.pos.x, state.pos.y + sitY, state.pos.z);
+    let cur = me.av.group.rotation.y;
+    let target = state.yaw;
+    while (target - cur > Math.PI) target -= Math.PI * 2;
+    while (target - cur < -Math.PI) target += Math.PI * 2;
+    me.av.group.rotation.y = cur + (target - cur) * Math.min(1, dt * 12);
+    posePlayer(me.av, state.sitting ? 'sit' : (moving ? 'run' : 'idle'), t, moving);
+    me.av.blob.position.y = 0.02 + g2 - me.av.group.position.y;
+  }
 
   // Gửi vị trí lên server (20Hz)
   const myAnim = state.sitting ? 'sit' : (moving ? 'run' : 'idle');
-  if (room && now - lastSend > 50) {
+  if (room && me && now - lastSend > 50) {
     lastSend = now;
     room.send('move', {
       x: state.pos.x, y: g2, z: state.pos.z, rotY: me.av.group.rotation.y,
       anim: myAnim, sitId: state.sitting ? state.sitting.id : '',
     });
   }
-  sitBtn.style.display = (state.sitting || nearestSeat()) ? 'block' : 'none';
-  sitBtn.textContent = state.sitting ? '🚶 Đứng dậy' : '🪑 Ngồi';
+  // Nút tương tác trên màn hình: nhãn đổi theo ngữ cảnh gần nhất
+  if (!me) {
+    sitBtn.style.display = 'none';
+  } else if (shelfOpen || closetOpen) {
+    sitBtn.style.display = 'block';
+    sitBtn.textContent = '✖ E · Đóng';
+  } else {
+    const it = nearestInteractable();
+    sitBtn.style.display = it ? 'block' : 'none';
+    if (it) sitBtn.textContent = it.label;
+  }
 
   // Camera thứ 3 kéo xa (bản Single): kẹp trong phòng để tường không chắn tầm nhìn
   const dist = state.sitting ? 7.5 : 10.5;
@@ -1430,7 +1619,10 @@ function loop(now) {
 }
 requestAnimationFrame(loop);
 window.__hallBooted = true;
-connect();
+// Có token cũ thì vào thẳng; server từ chối (hết hạn) thì connect() tự hiện
+// lại form. Chưa có token -> hiện form đăng nhập ngay.
+if (authToken) connect();
+else showLogin();
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;

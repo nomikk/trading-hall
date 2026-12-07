@@ -5,15 +5,16 @@
 // - EURUSD: 1 lot = 100.000 đơn vị. BTCUSD: 1 lot = 1 BTC.
 // "Pro mode" ở milestone M1 chỉ là toggle không mật khẩu (placeholder, thay bằng auth ở phase sau).
 
-const { Room } = require('colyseus');
+const { Room, ServerError } = require('colyseus');
 const { Schema, MapSchema, ArraySchema, defineTypes } = require('@colyseus/schema');
 const { Feed } = require('./feed');
 const { createNpcs } = require('./npcSim');
 const { HALL } = require('./layout');
+const accounts = require('./accounts');
 
 class Player extends Schema {}
 defineTypes(Player, {
-  name: 'string', x: 'float64', y: 'float64', z: 'float64',
+  name: 'string', role: 'string', x: 'float64', y: 'float64', z: 'float64',
   rotY: 'float64', anim: 'string', sitId: 'string',
 });
 
@@ -163,14 +164,24 @@ class HallRoom extends Room {
     });
   }
 
-  onJoin(client, options) {
+  // Bắt buộc đăng nhập: client phải gửi options.token lấy từ POST /login.
+  // Token sai/thiếu -> từ chối join. Giá trị trả về thành client.auth.
+  async onAuth(client, options) {
+    const acc = accounts.auth(options && options.token);
+    if (!acc) throw new ServerError(400, 'Chưa đăng nhập');
+    return acc;
+  }
+
+  onJoin(client, options, auth) {
+    const acc = auth || accounts.auth(options && options.token);
     const p = new Player();
-    const raw = (options && typeof options.name === 'string' ? options.name : '').trim().slice(0, 20);
-    p.name = raw || 'Khách';
+    // Tên + role lấy TỪ TÀI KHOẢN — bỏ qua mọi tên client tự khai.
+    p.name = acc ? acc.displayName : 'Khách';
+    p.role = acc ? acc.role : 'member';
     p.x = 0; p.y = 0; p.z = 8; p.rotY = 0; p.anim = 'idle'; p.sitId = ''; // spawn như bản Single: giữa sảnh, quay mặt về sân khấu
     this.state.players.set(client.sessionId, p);
     if (this.feed.ready) client.send('candles', { candles: this.feed.snapshot(), status: this.feed.status });
-    console.log(`[hall] ${p.name} vào sảnh (${this.clients.length}/20)`);
+    console.log(`[hall] ${p.name} (${p.role}) vào sảnh (${this.clients.length}/20)`);
   }
 
   onLeave(client) {

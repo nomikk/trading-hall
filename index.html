@@ -58,8 +58,44 @@ setTimeout(function () {
   </div>
 
   <button id="sit-btn" style="display:none">🪑 Ngồi</button>
+  <button id="logout-btn" style="display:none">Đăng xuất</button>
   <div id="joystick" style="display:none"><div id="joy-knob"></div></div>
-  <div id="hint">WASD/di chuyển • Kéo chuột để xoay camera • E để ngồi/đứng</div>
+  <div id="hint">WASD/di chuyển • Kéo chuột để xoay camera • E để tương tác (ngồi, kệ sách, kho dụng cụ)</div>
+
+  <div id="login-overlay" style="display:none">
+    <form id="login-form">
+      <div class="login-title">🏛️ Hội trường Trading 3D</div>
+      <p class="login-sub">Đăng nhập để vào sảnh</p>
+      <input id="login-user" type="text" placeholder="Tên đăng nhập" autocomplete="username" maxlength="32">
+      <input id="login-pass" type="password" placeholder="Mật khẩu" autocomplete="current-password" maxlength="128">
+      <div id="login-error"></div>
+      <button type="submit" id="login-btn">Đăng nhập</button>
+    </form>
+  </div>
+
+  <div id="shelf-overlay" class="overlay" style="display:none">
+    <div class="overlay-inner">
+      <p class="ov-title">Kệ sách hội trường</p>
+      <p class="ov-sub">Chạm vào một cuốn để nhấc lên xem</p>
+      <div id="book-fan"></div>
+      <div id="book-detail"></div>
+      <button type="button" class="ov-close-btn" id="shelf-close">Đóng</button>
+    </div>
+  </div>
+
+  <div id="closet-overlay" class="overlay" style="display:none">
+    <div class="overlay-inner closet-inner">
+      <p class="ov-title">🧰 Kho dụng cụ</p>
+      <p class="ov-sub">Nhân viên (NPC) tới đây lấy dụng cụ trước mỗi việc, làm xong lại cất về kho.</p>
+      <ul class="tool-list">
+        <li><span class="tool-ico">🧹</span><span><b>Cây chùi nhà</b> — lau sàn sảnh</span></li>
+        <li><span class="tool-ico">🧽</span><span><b>Khăn lau</b> — lau ghế, bàn và quầy</span></li>
+        <li><span class="tool-ico">🪟</span><span><b>Gạt kính</b> — lau các ô cửa sổ</span></li>
+        <li><span class="tool-ico">🪴</span><span><b>Bình tưới</b> — tưới cây trong sảnh</span></li>
+      </ul>
+      <button type="button" class="ov-close-btn" id="closet-close">Đóng</button>
+    </div>
+  </div>
 </div>
 <script src="./main.js"></script>
 </body>
