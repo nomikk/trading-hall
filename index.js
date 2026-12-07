@@ -14,7 +14,11 @@ const app = express();
 app.use(express.json({ limit: '16kb' })); // 16kb đủ cho góp ý 1000 ký tự tiếng Việt + token
 // Chống cache cũ trên điện thoại: html/js/css luôn kiểm tra lại với server
 // (no-cache) để mỗi lần deploy là máy khách nhận ngay bản mới.
-app.use(express.static(path.join(__dirname, '..', 'client'), {
+// Chạy được cả 2 bố cục: dev (server/ + client/) và repo phẳng trên Render (mọi file ở gốc)
+const STATIC_ROOT = require('fs').existsSync(path.join(__dirname, '..', 'client', 'index.html'))
+  ? path.join(__dirname, '..', 'client')
+  : __dirname;
+app.use(express.static(STATIC_ROOT, {
   setHeaders: (res, filePath) => {
     if (/\.(html|js|css)$/i.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
   },
