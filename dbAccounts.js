@@ -1,0 +1,151 @@
+// Tài khoản thật lưu trong DB (bind Telegram — backlog Mục 5).
+//
+// Mật khẩu: băm scrypt bằng đúng định dạng tự chứa của accounts.js
+// (scrypt$N$r$p$saltB64$hashB64) — dùng chung hashPassword/verifyPassword.
+// Mật khẩu bot cấp: 12 ký tự ngẫu nhiên từ bảng chữ bỏ các ký tự dễ nhầm
+// (0/O/1/l/I) để người dùng gõ lại trên điện thoại không khổ.
+//
+// Thuật toán sinh TÊN ĐĂNG NHẬP từ Telegram:
+//  1. s = sanitize(tg username): chữ thường, chỉ giữ [a-z0-9_]; hợp lệ khi
+//     dài 5–32 ký tự.
+//  2. Nếu s hợp lệ: dùng s nếu chưa ai dùng; nếu trùng -> thử s + '_' + 4 số
+//     cuối của tg_id; vẫn trùng -> xuống bước 3.
+//  3. Phương án "khach": 'khach' + tg_id (tối đa 10 chữ số đầu) — gần như
+//     không thể trùng; nếu vẫn trùng thì thêm '_2', '_3'... tới khi trống.
+//  Tên đăng nhập KHÔNG BAO GIỜ được trùng với tài khoản cứng (admin,
+//  test1..test5) — tập RESERVED luôn bị coi là đã chiếm.
+const crypto = require('crypto');
+const { hashPassword, verifyPassword, createDbSession, RESERVED_USERNAMES } = require('./accounts');
+
+const PASSWORD_ALPHABET = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // bỏ 0 O 1 l I
+const PASSWORD_LENGTH = 12;
+
+function generatePassword() {
+  let out = '';
+  for (let i = 0; i < PASSWORD_LENGTH; i++) {
+    out += PASSWORD_ALPHABET[crypto.randomInt(PASSWORD_ALPHABET.length)];
+  }
+  return out;
+}
+
+function sanitizeTgUsername(tgUsername) {
+  if (typeof tgUsername !== 'string') return '';
+  const s = tgUsername.toLowerCase().replace(/[^a-z0-9_]/g, '');
+  return s.length >= 5 && s.length <= 32 ? s : '';
+}
+
+// Quy tắc tên hiển thị: sau khi cắt/collapse khoảng trắng phải dài 3–20 ký
+// tự, chỉ gồm chữ (kể cả tiếng Việt có dấu), số và khoảng trắng.
+function cleanDisplayName(raw) {
+  if (typeof raw !== 'string') return null;
+  const name = raw.trim().replace(/\s+/g, ' ');
+  if (name.length < 3 || name.length > 20) return null;
+  if (!/^[\p{L}\p{N} ]+$/u.test(name)) return null;
+  return name;
+}
+function displayNameNorm(name) {
+  return name.normalize('NFC').toLowerCase();
+}
+
+function createDbAccounts(db) {
+  async function isUsernameTaken(loginUsername) {
+    if (RESERVED_USERNAMES.has(loginUsername)) return true;
+    return !!(await db.getAccountByUsername(loginUsername));
+  }
+
+  async function pickLoginUsername(tgId, tgUsername) {
+    const s = sanitizeTgUsername(tgUsername);
+    if (s) {
+      if (!(await isUsernameTaken(s))) return s;
+      const alt = `${s}_${String(tgId).slice(-4)}`;
+      if (alt.length <= 32 && !(await isUsernameTaken(alt))) return alt;
+    }
+    let base = 'khach' + String(tgId).slice(0, 10);
+    if (!(await isUsernameTaken(base))) return base;
+    for (let i = 2; i < 1000; i++) {
+      const cand = `${base}_${i}`;
+      if (!(await isUsernameTaken(cand))) return cand;
+    }
+    // Cực kỳ khó tới đây; dùng hậu tố ngẫu nhiên làm lối thoát cuối.
+    return `${base}_${crypto.randomBytes(3).toString('hex')}`;
+  }
+
+  // Đăng ký qua Telegram. tg_id đã có tài khoản -> trả tài khoản cũ kèm
+  // created:false (TUYỆT ĐỐI không cấp mật khẩu mới — bot dựa vào cờ này).
+  async function registerByTelegram(tgId, tgUsername) {
+    const existing = await db.getAccountByTgId(tgId);
+    if (existing) return { account: existing, created: false, password: null };
+    const loginUsername = await pickLoginUsername(tgId, tgUsername);
+    const password = generatePassword();
+    const passwordHash = hashPassword(password);
+    try {
+      const account = await db.createAccount({
+        tgId, tgUsername: tgUsername || null, loginUsername, passwordHash,
+      });
+      return { account, created: true, password };
+    } catch (e) {
+      // Hai /start gần như đồng thời: người thua cuộc đua nhận tài khoản cũ.
+      if (e && e.code === 'UNIQUE_TG') {
+        const acc = await db.getAccountByTgId(tgId);
+        if (acc) return { account: acc, created: false, password: null };
+      }
+      throw e;
+    }
+  }
+
+  // Cấp mật khẩu MỚI; mật khẩu cũ chết ngay khi update xong.
+  async function resetPasswordByTelegram(tgId) {
+    const acc = await db.getAccountByTgId(tgId);
+    if (!acc) return null;
+    const password = generatePassword();
+    await db.updatePassword(acc.id, hashPassword(password));
+    return { account: await db.getAccountById(acc.id), password };
+  }
+
+  async function getByTelegram(tgId) {
+    return db.getAccountByTgId(tgId);
+  }
+
+  // Đăng nhập web bằng tài khoản DB. Đúng -> tạo phiên qua accounts.js
+  // (createDbSession) để auth()/onAuth dùng chung một đường.
+  async function verifyLogin(username, password) {
+    if (typeof username !== 'string' || typeof password !== 'string') return null;
+    const acc = await db.getAccountByUsername(username.toLowerCase());
+    if (!acc) {
+      // scrypt giả chống lộ user tồn tại qua thời gian phản hồi (như bản cứng).
+      try { crypto.scryptSync(password, Buffer.alloc(16, 7), 64, { N: 16384, r: 8, p: 1 }); } catch { /* bỏ qua */ }
+      return null;
+    }
+    if (!verifyPassword(password, acc.password_hash)) return null;
+    return createDbSession({
+      accountId: acc.id,
+      username: acc.login_username,
+      displayName: acc.display_name,
+      needsName: !acc.display_name,
+    });
+  }
+
+  // Đặt tên hiển thị — BẤT BIẾN: db.setDisplayName chỉ thành công khi tên
+  // đang NULL; đã có tên thì ném ALREADY_SET, tầng nào cũng không sửa được.
+  async function setDisplayName(accountId, rawName) {
+    const name = cleanDisplayName(rawName);
+    if (!name) {
+      const e = new Error('Tên không hợp lệ: 3–20 ký tự, chỉ chữ, số và khoảng trắng');
+      e.code = 'INVALID_NAME';
+      throw e;
+    }
+    return db.setDisplayName(accountId, name, displayNameNorm(name));
+  }
+
+  return {
+    registerByTelegram, resetPasswordByTelegram, getByTelegram,
+    verifyLogin, setDisplayName, pickLoginUsername,
+    _generatePassword: generatePassword, _cleanDisplayName: cleanDisplayName,
+  };
+}
+
+// Singleton cho server thật (dùng db singleton).
+const { db } = require('./db');
+const singleton = createDbAccounts(db);
+
+module.exports = { createDbAccounts, ...singleton };

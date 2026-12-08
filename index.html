@@ -129,6 +129,36 @@ setTimeout(function () {
     </form>
   </div>
 
+  <!-- Chọn tên hiển thị lần đầu (tài khoản Telegram): BẮT BUỘC, không có nút
+       đóng; xác nhận 2 lớp vì tên chốt rồi không đổi được. -->
+  <div id="name-overlay" style="display:none">
+    <div id="name-box">
+      <div class="login-title">👋 Chào mừng bạn tới sảnh!</div>
+      <div id="name-step1">
+        <p class="login-sub">Chọn <b>tên hiển thị</b> của bạn trong sảnh (3–20 ký tự, chỉ chữ, số và khoảng trắng).</p>
+        <input id="name-input" type="text" placeholder="Tên hiển thị" maxlength="20" autocomplete="off">
+        <div id="name-error"></div>
+        <button type="button" id="name-next">Tiếp tục</button>
+      </div>
+      <div id="name-step2" style="display:none">
+        <p class="login-sub">Tên bạn chọn: <b id="name-chosen"></b></p>
+        <p class="name-warn">⚠️ Tên này <b>KHÔNG THỂ thay đổi</b> sau khi chốt — kể cả về sau, kể cả nhắn admin cũng không sửa được trong sảnh.</p>
+        <div class="fb-actions">
+          <button type="button" id="name-back1">Quay lại sửa</button>
+          <button type="button" id="name-confirm1">Tôi hiểu, tiếp tục</button>
+        </div>
+      </div>
+      <div id="name-step3" style="display:none">
+        <p class="login-sub">Xác nhận lần cuối: chốt tên <b id="name-chosen2"></b> vĩnh viễn cho tài khoản này?</p>
+        <div id="name-error3"></div>
+        <div class="fb-actions">
+          <button type="button" id="name-back2">Quay lại</button>
+          <button type="button" id="name-confirm2">Chốt tên này</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="shelf-overlay" class="overlay" style="display:none">
     <div class="overlay-inner">
       <p class="ov-title">Kệ sách hội trường</p>

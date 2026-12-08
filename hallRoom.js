@@ -336,6 +336,9 @@ class HallRoom extends Room {
   async onAuth(client, options) {
     const acc = accounts.auth(options && options.token);
     if (!acc) throw new ServerError(400, 'Chưa đăng nhập');
+    // Tài khoản DB chưa đặt tên hiển thị -> chặn join tới khi đặt xong
+    // (client đang ở màn hình chọn tên bắt buộc; gọi thẳng cũng không lách được).
+    if (acc.needsName) throw new ServerError(400, 'Cần đặt tên hiển thị trước khi vào sảnh');
     const now = Date.now();
     for (const [u, ts] of this.pendingUsers) {
       if (now - ts > 30000) this.pendingUsers.delete(u); // giữ chỗ quá 30s mà không join -> hết hạn

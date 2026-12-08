@@ -218,7 +218,7 @@ async function main() {
     check('POST /quick-login admin -> 403', quickAdmin.status === 403, `status=${quickAdmin.status}`);
     const quick3 = await quickLogin('test3');
     check('POST /quick-login test3 -> 200 + token', quick3.status === 200 && !!quick3.body.token
-      && quick3.body.displayName === 'test3', `status=${quick3.status}`);
+      && quick3.body.displayName === 'Khách vãng lai 3', `status=${quick3.status}`);
     const stBefore = await getStatus();
     check('/accounts-status: 5 acc test, chưa ai online',
       Array.isArray(stBefore) && stBefore.length === 5 && stBefore.every((s) => s.online === false),
@@ -243,7 +243,7 @@ async function main() {
     // B phải thấy A trong state — tên lấy từ tài khoản (test1), không phải tên tự khai
     const seenByB = await waitFor(() => {
       let found = null;
-      roomB.state.players.forEach((p, id) => { if (p.name === 'test1') found = { id, p }; });
+      roomB.state.players.forEach((p, id) => { if (p.name === 'Khách vãng lai 1') found = { id, p }; });
       return found;
     }, 10000, 'B thấy A');
     check('B nhận được player state của A', !!seenByB, seenByB ? `role=${seenByB.p.role}` : '');
@@ -261,7 +261,7 @@ async function main() {
     roomA.send('move', { x: 3.25, y: 0, z: -2.5, rotY: 1.1, anim: 'run', sitId: '' });
     const moved = await waitFor(() => {
       let p = null;
-      roomB.state.players.forEach((pl) => { if (pl.name === 'test1') p = pl; });
+      roomB.state.players.forEach((pl) => { if (pl.name === 'Khách vãng lai 1') p = pl; });
       return p && Math.abs(p.x - 3.25) < 0.01 && Math.abs(p.z + 2.5) < 0.01 ? p : null;
     }, 10000, 'B thấy A di chuyển');
     check('B thấy A ở tọa độ mới (3.25, -2.5)', !!moved, moved ? `anim=${moved.anim}` : '');
@@ -282,7 +282,7 @@ async function main() {
     roomB.onMessage('chat', (m) => { chatAtB = m; });
     roomA.send('chat', { text: 'Xin chào cả sảnh!' });
     const gotChat = await waitFor(() => chatAtB, 8000, 'B nhận chat của A').catch(() => null);
-    check('B nhận chat của A đúng tên/role', !!gotChat && gotChat.name === 'test1' && gotChat.role === 'member'
+    check('B nhận chat của A đúng tên/role', !!gotChat && gotChat.name === 'Khách vãng lai 1' && gotChat.role === 'member'
       && gotChat.text === 'Xin chào cả sảnh!',
       gotChat ? `from=${gotChat.name}/${gotChat.role}` : 'không nhận được');
 
@@ -293,7 +293,7 @@ async function main() {
     let history = null;
     roomD.onMessage('chatHistory', (m) => { history = m; });
     const gotHist = await waitFor(() => history, 8000, 'D nhận chatHistory').catch(() => null);
-    const histHas = gotHist && (gotHist.messages || []).some((m) => m.text === 'Xin chào cả sảnh!' && m.name === 'test1');
+    const histHas = gotHist && (gotHist.messages || []).some((m) => m.text === 'Xin chào cả sảnh!' && m.name === 'Khách vãng lai 1');
     check('Client join sau nhận chatHistory có tin cũ', !!histHas,
       gotHist ? `số tin=${(gotHist.messages || []).length}` : 'không nhận được');
     await roomD.leave();
@@ -324,7 +324,7 @@ async function main() {
         headers: { 'X-Auth-Token': loginAdmin.body.token },
       });
       const fbList = await getFbAdmin.json().catch(() => []);
-      const fbFound = Array.isArray(fbList) && fbList.some((f) => f.text === FB_TEXT && f.username === 'test1' && f.displayName === 'test1');
+      const fbFound = Array.isArray(fbList) && fbList.some((f) => f.text === FB_TEXT && f.username === 'test1' && f.displayName === 'Khách vãng lai 1');
       check('GET /feedback bằng token admin đọc thấy góp ý vừa gửi',
         getFbAdmin.status === 200 && fbFound, `status=${getFbAdmin.status}, tổng=${Array.isArray(fbList) ? fbList.length : '?'}`);
     } else {
@@ -366,7 +366,7 @@ async function main() {
     roomA.send('placeOrder', { symbol: 'XAUUSD', side: 'BUY', lots: 0.10 });
     const posSeen = await waitFor(() => {
       let found = null;
-      roomB.state.positions.forEach((p) => { if (p.symbol === 'XAUUSD' && p.owner === 'test1') found = p; });
+      roomB.state.positions.forEach((p) => { if (p.symbol === 'XAUUSD' && p.owner === 'Khách vãng lai 1') found = p; });
       return found;
     }, 10000, 'B thấy vị thế của A');
     check('B thấy vị thế paper của A trong state dùng chung', !!posSeen,
@@ -404,12 +404,12 @@ async function main() {
       !!gotWelfare && gotWelfare.me.balance === 500 && gotWelfare.me.pnl === 0 && gotWelfare.me.rescuedToday === false,
       gotWelfare ? `balance=${gotWelfare.me.balance}, pnl=${gotWelfare.me.pnl}` : 'không nhận được');
     check('Welfare: bảng toàn sảnh có cả test1 + test2, log có sự kiện khởi tạo của test1',
-      !!gotWelfare && (gotWelfare.board || []).some((r) => r.name === 'test1') && (gotWelfare.board || []).some((r) => r.name === 'test2')
-        && (gotWelfare.log || []).some((e) => e.type === 'init' && e.name === 'test1'),
+      !!gotWelfare && (gotWelfare.board || []).some((r) => r.name === 'Khách vãng lai 1') && (gotWelfare.board || []).some((r) => r.name === 'Khách vãng lai 2')
+        && (gotWelfare.log || []).some((e) => e.type === 'init' && e.name === 'Khách vãng lai 1'),
       gotWelfare ? `board=${(gotWelfare.board || []).length} tài khoản` : '');
     const pnlState = await waitFor(() => {
       let p = null;
-      roomB.state.players.forEach((pl) => { if (pl.name === 'test1') p = pl; });
+      roomB.state.players.forEach((pl) => { if (pl.name === 'Khách vãng lai 1') p = pl; });
       return p && typeof p.pnl === 'number' ? p : null;
     }, 8000, 'B thấy pnl của A trong state').catch(() => null);
     check('Welfare: PnL cá nhân có trên player state (B đọc được, = 0)',
@@ -423,7 +423,7 @@ async function main() {
     const gotWelfare2 = await waitFor(() => welfareData, 8000, 'A nhận welfare:data sau reset').catch(() => null);
     check('Welfare: resetPaper -> số dư 500, PnL 0, log có sự kiện reset của test1',
       !!gotWelfare2 && gotWelfare2.me.balance === 500 && gotWelfare2.me.pnl === 0
-        && (gotWelfare2.log || []).some((e) => e.type === 'reset' && e.name === 'test1'),
+        && (gotWelfare2.log || []).some((e) => e.type === 'reset' && e.name === 'Khách vãng lai 1'),
       gotWelfare2 ? `balance=${gotWelfare2.me.balance}` : 'không nhận được');
 
     // --- Dâng hương: event broadcast + cooldown phía server ---
@@ -434,7 +434,7 @@ async function main() {
     roomA.send('move', { x: 0, y: 0, z: 15.2, rotY: 0, anim: 'idle', sitId: '' });
     await sleep(500);
     roomA.send('incense:offer', {});
-    const ev1 = await waitFor(() => incenseEvents.find((e) => e.displayName === 'test1'), 8000, 'B nhận incense:event lần 1').catch(() => null);
+    const ev1 = await waitFor(() => incenseEvents.find((e) => e.displayName === 'Khách vãng lai 1'), 8000, 'B nhận incense:event lần 1').catch(() => null);
     check('Hương: offer hợp lệ -> cả phòng nhận incense:event của test1, anim mặc định = vai',
       !!ev1 && ev1.anim === 'vai',
       ev1 ? `sessionId=${(ev1.sessionId || '').slice(0, 6)}…, anim=${ev1.anim}` : 'không nhận được');
@@ -445,20 +445,20 @@ async function main() {
       denied ? `remainMs=${denied.remainMs}` : 'không nhận được denied');
     await sleep(900); // cooldown test chỉ 700ms (env INCENSE_COOLDOWN_MS)
     roomA.send('incense:offer', {});
-    const evCount = await waitFor(() => (incenseEvents.filter((e) => e.displayName === 'test1').length >= 2 ? true : null),
+    const evCount = await waitFor(() => (incenseEvents.filter((e) => e.displayName === 'Khách vãng lai 1').length >= 2 ? true : null),
       8000, 'B nhận incense:event lần 2 sau cooldown').catch(() => null);
     check('Hương: hết cooldown -> offer lại được', !!evCount, `events=${incenseEvents.length}`);
     // anim 'lay' gửi lên -> broadcast phải mang đúng anim 'lay'
     await sleep(900);
     roomA.send('incense:offer', { anim: 'lay' });
-    const evLay = await waitFor(() => incenseEvents.filter((e) => e.displayName === 'test1')[2] || null,
+    const evLay = await waitFor(() => incenseEvents.filter((e) => e.displayName === 'Khách vãng lai 1')[2] || null,
       8000, 'B nhận incense:event lần 3 (lay)').catch(() => null);
     check('Hương: offer {anim:"lay"} -> event mang anim "lay"',
       !!evLay && evLay.anim === 'lay', evLay ? `anim=${evLay.anim}` : 'không nhận được event lần 3');
     // anim rác -> server ép về 'vai'
     await sleep(900);
     roomA.send('incense:offer', { anim: 'nhay-mua' });
-    const evBogus = await waitFor(() => incenseEvents.filter((e) => e.displayName === 'test1')[3] || null,
+    const evBogus = await waitFor(() => incenseEvents.filter((e) => e.displayName === 'Khách vãng lai 1')[3] || null,
       8000, 'B nhận incense:event lần 4 (anim rác)').catch(() => null);
     check('Hương: offer {anim:"nhay-mua"} -> server ép event về anim "vai"',
       !!evBogus && evBogus.anim === 'vai', evBogus ? `anim=${evBogus.anim}` : 'không nhận được event lần 4');
@@ -468,7 +468,7 @@ async function main() {
     roomA.send('move', { x: 0, y: 0, z: 12.1, rotY: 0, anim: 'idle', sitId: '' });
     await sleep(500);
     roomA.send('incense:offer', {});
-    const evFar = await waitFor(() => incenseEvents.filter((e) => e.displayName === 'test1')[4] || null,
+    const evFar = await waitFor(() => incenseEvents.filter((e) => e.displayName === 'Khách vãng lai 1')[4] || null,
       8000, 'B nhận incense:event lần 5 (cách 4.5m)').catch(() => null);
     check('Hương: đứng cách lư 4.5m (bán kính mới 5.1m) -> offer hợp lệ, có event',
       !!evFar, evFar ? 'có event lần 5' : 'không nhận được event lần 5');
@@ -553,7 +553,7 @@ async function main() {
     // HỒI QUY: hỏi sảnh đông -> trả lời bằng DỮ KIỆN SỐNG (lúc này A+B = 2
     // người chơi, người còn lại là test2), không lạc đề chuyện cây cối
     roomA.send('npc:say', { text: 'Nay sảnh đông người tới chơi không' });
-    const repCrowd = await waitFor(() => npcA.replies.find((r) => /2 người chơi/.test(r.text || '') && /test2/.test(r.text || '')), 8000, 'Mây trả lời số người trong sảnh').catch(() => null);
+    const repCrowd = await waitFor(() => npcA.replies.find((r) => /2 người chơi/.test(r.text || '') && /Khách vãng lai 2/.test(r.text || '')), 8000, 'Mây trả lời số người trong sảnh').catch(() => null);
     check('Mây (hồi quy): hỏi sảnh đông -> nêu đúng số người sống + tên người còn lại', !!repCrowd, repCrowd ? repCrowd.text : '');
 
     // HỒI QUY: "Nay lỗ quá" -> thuộc nhóm câu an ủi đã duyệt trong hồ sơ
@@ -1117,6 +1117,184 @@ async function main() {
       await roomS5.leave();
     } finally {
       server5.kill('SIGTERM');
+    }
+    // --- Mục 5: Bot Telegram + tài khoản DB (unit + webhook mock) ---
+    {
+      const { createDb } = require('../server/db');
+      const { createDbAccounts } = require('../server/dbAccounts');
+      const udb = createDb({ forceMemory: true });
+      await udb.init();
+      const ua = createDbAccounts(udb);
+      const r1 = await ua.registerByTelegram(555001, 'Alice_Wonder');
+      check('DB unit: /start mới -> tạo tài khoản, username từ tg username, mật khẩu 12 ký tự sạch',
+        r1.created && r1.account.login_username === 'alice_wonder'
+        && typeof r1.password === 'string' && r1.password.length === 12 && !/[0O1lI]/.test(r1.password),
+        `user=${r1.account && r1.account.login_username}`);
+      const r2 = await ua.registerByTelegram(555001, 'Alice_Wonder');
+      check('DB unit: trùng tg_id -> trả tài khoản cũ, KHÔNG cấp mật khẩu mới',
+        !r2.created && r2.password === null && r2.account.login_username === 'alice_wonder');
+      const r3 = await ua.registerByTelegram(555002, 'alice_wonder');
+      check('DB unit: tg username bị trùng -> sinh username biến thể khác',
+        r3.created && r3.account.login_username !== 'alice_wonder', `user=${r3.account.login_username}`);
+      const rAdmin = await ua.registerByTelegram(555003, 'admin');
+      check('DB unit: tg username trùng tài khoản cứng (admin) -> không được dùng',
+        rAdmin.created && rAdmin.account.login_username !== 'admin', `user=${rAdmin.account.login_username}`);
+      const vOk = await ua.verifyLogin('alice_wonder', r1.password);
+      check('DB unit: verifyLogin đúng mật khẩu -> phiên needsName=true',
+        !!vOk && !!vOk.token && vOk.needsName === true);
+      const vBad = await ua.verifyLogin('alice_wonder', 'sai-mat-khau');
+      check('DB unit: verifyLogin sai mật khẩu -> null', vBad === null);
+      const named = await ua.setDisplayName(r1.account.id, 'Alice Nguyen');
+      check('DB unit: đặt tên lần 1 OK', named.display_name === 'Alice Nguyen');
+      let code2 = '';
+      try { await ua.setDisplayName(r1.account.id, 'Ten Khac'); } catch (e) { code2 = e.code; }
+      check('DB unit: đặt tên lần 2 bị từ chối tuyệt đối (ALREADY_SET)', code2 === 'ALREADY_SET', code2);
+      let codeDup = '';
+      try { await ua.setDisplayName(r3.account.id, 'alice nguyen'); } catch (e) { codeDup = e.code; }
+      check('DB unit: trùng tên khác hoa/thường bị từ chối (UNIQUE_NAME)', codeDup === 'UNIQUE_NAME', codeDup);
+      let codeInv = '';
+      try { await ua.setDisplayName(r3.account.id, 'ab'); } catch (e) { codeInv = e.code; }
+      check('DB unit: tên sai quy tắc bị từ chối (INVALID_NAME)', codeInv === 'INVALID_NAME', codeInv);
+      const rp = await ua.resetPasswordByTelegram(555001);
+      const vOld = await ua.verifyLogin('alice_wonder', r1.password);
+      const vNew = await ua.verifyLogin('alice_wonder', rp.password);
+      check('DB unit: resetpass -> mật khẩu cũ chết, mật khẩu mới dùng được',
+        !!rp && vOld === null && !!vNew && vNew.needsName === false);
+    }
+
+    // Server 2 + mock Telegram API: webhook /start, /resetpass, login web,
+    // chặn join khi needsName, đặt tên xong join được.
+    {
+      const PORT2 = 2578, TGPORT = 2579;
+      const tgCalls = [];
+      const tgMock = http.createServer((rq, rs) => {
+        let buf = '';
+        rq.on('data', (c) => { buf += c; });
+        rq.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(buf || '{}'); } catch { /* bỏ qua */ }
+          const m = /\/bot[^/]+\/(\w+)/.exec(rq.url || '');
+          tgCalls.push({ method: m ? m[1] : '?', body });
+          rs.writeHead(200, { 'Content-Type': 'application/json' });
+          rs.end(JSON.stringify({ ok: true, result: true }));
+        });
+      });
+      await new Promise((r) => tgMock.listen(TGPORT, r));
+      const server2 = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+        env: {
+          ...process.env, PORT: String(PORT2), TRADING_ENABLED: '1',
+          TELEGRAM_BOT_TOKEN: 'TESTTOKEN123', TELEGRAM_API_BASE: `http://localhost:${TGPORT}`,
+          HALL_TEST_TG: '1', PUBLIC_BASE_URL: `http://localhost:${PORT2}`,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      server2.stderr.on('data', (d) => process.stderr.write('[server2-err] ' + d));
+      try {
+        await (async () => {
+          const start = Date.now();
+          for (;;) {
+            try { const r = await fetch(`http://localhost:${PORT2}/health`); if (r.ok) return; } catch {}
+            if (Date.now() - start > 15000) throw new Error('Server2 không lên sau 15s');
+            await sleep(300);
+          }
+        })();
+        const wh = tgCalls.find((c) => c.method === 'setWebhook');
+        check('Bot: boot gọi setWebhook kèm secret_token', !!wh && !!wh.body.secret_token
+          && String(wh.body.url || '').includes('/telegram/webhook'));
+        const secret = wh.body.secret_token;
+        const sendUpdate = async (update, sec) => {
+          const r = await fetch(`http://localhost:${PORT2}/telegram/webhook`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': sec },
+            body: JSON.stringify(update),
+          });
+          return r.status;
+        };
+        const upd = (text, chatType = 'private', chatId = 111222333) => ({
+          update_id: Math.floor(Math.random() * 1e9),
+          message: { message_id: 1, from: { id: 111222333, username: 'diego_test' }, chat: { id: chatId, type: chatType }, text },
+        });
+        const badSec = await sendUpdate(upd('/start'), 'sai-secret');
+        check('Bot: webhook sai secret -> 403', badSec === 403, `status=${badSec}`);
+        const sentBefore = tgCalls.filter((c) => c.method === 'sendMessage').length;
+        await sendUpdate(upd('/start', 'group', -999), secret);
+        const sentAfterGroup = tgCalls.filter((c) => c.method === 'sendMessage').length;
+        check('Bot: tin từ group bị bỏ qua (không trả lời)', sentAfterGroup === sentBefore);
+        const st1 = await sendUpdate(upd('/start'), secret);
+        const msg1 = tgCalls.filter((c) => c.method === 'sendMessage').pop();
+        const pwMatch = msg1 && /Mật khẩu: (\S+)/.exec(msg1.body.text || '');
+        check('Bot: /start mới -> cấp username + mật khẩu qua sendMessage',
+          st1 === 200 && !!msg1 && (msg1.body.text || '').includes('Tên đăng nhập: diego_test') && !!pwMatch,
+          msg1 ? String(msg1.body.text).slice(0, 60) : 'không có tin');
+        const pw1 = pwMatch[1];
+        await sendUpdate(upd('/start'), secret);
+        const msg2 = tgCalls.filter((c) => c.method === 'sendMessage').pop();
+        check('Bot: /start lại -> không cấp mật khẩu mới, nhắc /resetpass',
+          !!msg2 && !/Mật khẩu: \S+/.test(msg2.body.text || '') && (msg2.body.text || '').includes('/resetpass'));
+        const login2 = async (username, password) => {
+          const r = await fetch(`http://localhost:${PORT2}/login`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password }),
+          });
+          return { status: r.status, body: await r.json().catch(() => ({})) };
+        };
+        const lg = await login2('diego_test', pw1);
+        check('Bot: đăng nhập web bằng tài khoản bot cấp -> 200 + needsName=true',
+          lg.status === 200 && !!lg.body.token && lg.body.needsName === true, `status=${lg.status}`);
+        let joinBlocked = false, blockMsg = '';
+        try {
+          const c = new Client(`ws://localhost:${PORT2}`);
+          const rm = await c.joinOrCreate('hall', { token: lg.body.token });
+          await rm.leave();
+        } catch (e) { joinBlocked = true; blockMsg = e.message || ''; }
+        check('Bot: chưa đặt tên -> join phòng bị CHẶN', joinBlocked, blockMsg);
+        const setName = async (token, name) => {
+          const r = await fetch(`http://localhost:${PORT2}/set-display-name`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Auth-Token': token },
+            body: JSON.stringify({ name }),
+          });
+          return { status: r.status, body: await r.json().catch(() => ({})) };
+        };
+        const snBad = await setName(lg.body.token, 'ab');
+        check('Bot: đặt tên sai quy tắc -> 400', snBad.status === 400, `status=${snBad.status}`);
+        const sn = await setName(lg.body.token, 'Diego Test');
+        check('Bot: POST /set-display-name -> 200', sn.status === 200 && sn.body.displayName === 'Diego Test',
+          `status=${sn.status}`);
+        const sn2 = await setName(lg.body.token, 'Ten Khac Nua');
+        check('Bot: đặt tên lần 2 qua API -> 409', sn2.status === 409, `status=${sn2.status}`);
+        const client2 = new Client(`ws://localhost:${PORT2}`);
+        const room2 = await client2.joinOrCreate('hall', { token: lg.body.token });
+        const selfP = await waitFor(() => {
+          try {
+            const p = room2.state && room2.state.players ? room2.state.players.get(room2.sessionId) : null;
+            return p && p.name ? p : null;
+          } catch { return null; }
+        }, 8000, 'player của tài khoản DB xuất hiện trong state').catch(() => null);
+        check('Bot: đặt tên xong join được, tên hiển thị đúng trong state',
+          !!selfP && selfP.name === 'Diego Test', selfP ? `name=${selfP.name}` : 'không thấy player');
+        await room2.leave();
+        await sleep(300);
+        await sendUpdate(upd('/resetpass'), secret);
+        const msg3 = tgCalls.filter((c) => c.method === 'sendMessage').pop();
+        const pw2m = msg3 && /Mật khẩu mới của bạn: (\S+)/.exec(msg3.body.text || '');
+        check('Bot: /resetpass -> cấp mật khẩu mới', !!pw2m);
+        const lgOld = await login2('diego_test', pw1);
+        const lgNew = await login2('diego_test', pw2m[1]);
+        check('Bot: sau resetpass mật khẩu cũ 401, mới 200 + needsName=false',
+          lgOld.status === 401 && lgNew.status === 200 && lgNew.body.needsName === false);
+        await sendUpdate(upd('/myinfo'), secret);
+        const msg4 = tgCalls.filter((c) => c.method === 'sendMessage').pop();
+        check('Bot: /myinfo trả tên hiển thị đã đặt',
+          !!msg4 && (msg4.body.text || '').includes('Diego Test'));
+        await sendUpdate(upd('/lenhla'), secret);
+        const msg5 = tgCalls.filter((c) => c.method === 'sendMessage').pop();
+        check('Bot: lệnh lạ -> trả danh sách lệnh',
+          !!msg5 && (msg5.body.text || '').includes('/start') && (msg5.body.text || '').includes('/myinfo'));
+      } finally {
+        server2.kill('SIGTERM');
+        tgMock.close();
+      }
     }
   } catch (e) {
     check('Test hoàn thành không lỗi', false, e.message);

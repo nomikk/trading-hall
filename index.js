@@ -6,6 +6,9 @@ const express = require('express');
 const { Server } = require('colyseus');
 const { HallRoom } = require('./hallRoom');
 const accounts = require('./accounts');
+const { db, initDb } = require('./db');
+const dbAccounts = require('./dbAccounts');
+const telegramBot = require('./telegramBot');
 const feedback = require('./feedback');
 const npcBridge = require('./npcBridge');
 const npcMay = require('./npcMay');
@@ -27,18 +30,26 @@ app.use(express.static(STATIC_ROOT, {
 }));
 app.get('/health', (req, res) => res.json({ ok: true, room: 'hall' }));
 
-// Đăng nhập bằng tài khoản cố định (server/accounts.js). Đúng -> token phiên
-// (giữ trong RAM phía server); sai -> 401.
-app.post('/login', (req, res) => {
+// Đăng nhập: tra tài khoản cố định TRƯỚC (server/accounts.js), không khớp
+// thì tra tài khoản DB do bot Telegram cấp (dbAccounts). Đúng -> token phiên
+// (giữ trong RAM phía server); sai -> 401. Tài khoản DB chưa có tên hiển thị
+// -> response kèm needsName=true, client bắt chọn tên trước khi vào sảnh.
+app.post('/login', async (req, res) => {
   const body = req.body || {};
   const username = typeof body.username === 'string' ? body.username.trim() : '';
   const password = typeof body.password === 'string' ? body.password : '';
   if (!username || !password || username.length > 32 || password.length > 128) {
     return res.status(400).json({ error: 'Dữ liệu đăng nhập không hợp lệ' });
   }
-  const result = accounts.login(username, password);
-  if (!result) return res.status(401).json({ error: 'Sai tên đăng nhập hoặc mật khẩu' });
-  res.json(result);
+  const hard = accounts.login(username, password);
+  if (hard) return res.json(hard);
+  try {
+    const viaDb = await dbAccounts.verifyLogin(username, password);
+    if (viaDb) return res.json(viaDb);
+  } catch (e) {
+    console.error('[login] tra DB lỗi:', e.message);
+  }
+  return res.status(401).json({ error: 'Sai tên đăng nhập hoặc mật khẩu' });
 });
 
 // Trạng thái online của 5 tài khoản test cho màn hình đăng nhập (không gồm
@@ -136,10 +147,48 @@ app.post('/npc/memory', (req, res) => {
   res.json({ ok: npcMay.addMemoryNote(username, note) });
 });
 
+// Đặt tên hiển thị cho tài khoản DB — BẤT BIẾN: chỉ khi tên đang trống;
+// đã có tên / trùng tên / sai quy tắc -> lỗi rõ ràng, không đường nào sửa.
+app.post('/set-display-name', async (req, res) => {
+  const acc = accounts.auth(tokenFrom(req));
+  if (!acc) return res.status(401).json({ error: 'Chưa đăng nhập' });
+  if (!acc.isDb) return res.status(403).json({ error: 'Tài khoản này đã có tên hiển thị cố định' });
+  const name = req.body && typeof req.body.name === 'string' ? req.body.name : '';
+  try {
+    const updated = await dbAccounts.setDisplayName(acc.accountId, name);
+    accounts.updateDbSession(tokenFrom(req), { displayName: updated.display_name });
+    return res.json({ ok: true, displayName: updated.display_name });
+  } catch (e) {
+    if (e.code === 'INVALID_NAME') return res.status(400).json({ error: e.message });
+    if (e.code === 'UNIQUE_NAME') return res.status(409).json({ error: 'Tên hiển thị này đã có người dùng, chọn tên khác' });
+    if (e.code === 'ALREADY_SET') return res.status(409).json({ error: 'Tài khoản đã có tên hiển thị và không đổi được' });
+    console.error('[set-display-name] lỗi:', e.message);
+    return res.status(500).json({ error: 'Đặt tên thất bại, thử lại sau' });
+  }
+});
+
+// Bot Telegram cấp tài khoản: chỉ dựng webhook khi đủ env (token + DB).
+let tgBot = null;
+if (telegramBot.botEnabled()) {
+  tgBot = telegramBot.createTelegramBot({
+    db, dbAccounts,
+    token: process.env.TELEGRAM_BOT_TOKEN,
+    apiBase: process.env.TELEGRAM_API_BASE,
+    publicBaseUrl: process.env.PUBLIC_BASE_URL,
+  });
+  app.post('/telegram/webhook', (req, res) => tgBot.webhookHandler(req, res));
+} else {
+  console.log('[telegram] bot chưa kích hoạt (thiếu TELEGRAM_BOT_TOKEN hoặc DATABASE_URL)');
+}
+
 const httpServer = http.createServer(app);
 const gameServer = new Server({ server: httpServer });
 gameServer.define('hall', HallRoom);
 
-httpServer.listen(PORT, () => {
+httpServer.listen(PORT, async () => {
   console.log(`[server] Hội trường chạy tại http://localhost:${PORT} (web + websocket cùng cổng)`);
+  await initDb();
+  if (tgBot) {
+    try { await tgBot.start(); } catch (e) { console.error('[telegram] setWebhook lỗi:', e.message); }
+  }
 });

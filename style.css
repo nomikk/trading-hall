@@ -157,6 +157,29 @@ button.ghost { background: transparent; border: 1px solid #6b543a !important; co
 #login-btn:active { transform: scale(.97); }
 #login-btn:disabled { opacity: .55; }
 
+/* ---- Overlay chọn tên hiển thị (tài khoản Telegram, lần đầu) ---- */
+#name-overlay {
+  position: fixed; inset: 0; z-index: 61; display: flex; align-items: center; justify-content: center;
+  background: rgba(16, 11, 6, .82); backdrop-filter: blur(4px); padding: 16px;
+}
+#name-box {
+  width: 100%; max-width: 320px; background: rgba(36, 27, 18, .97); border: 1px solid #6b543a;
+  border-radius: 16px; padding: 22px 20px; display: flex; flex-direction: column; gap: 10px;
+  box-shadow: 0 18px 44px rgba(0,0,0,.55);
+}
+#name-box input {
+  background: #171208; color: #f3e9d7; border: 1px solid #6b543a; border-radius: 9px;
+  padding: 11px 12px; font-size: 15px; width: 100%;
+}
+#name-box button {
+  background: #b98a4a; color: #241b12; border: 0; border-radius: 9px; padding: 11px 10px;
+  font-size: 14px; font-weight: 800; cursor: pointer;
+}
+#name-box button:active { transform: scale(.97); }
+#name-box button:disabled { opacity: .55; }
+#name-error, #name-error3 { min-height: 16px; color: #f6465d; font-size: 12.5px; text-align: center; }
+.name-warn { font-size: 13.5px; line-height: 1.5; color: #ffd98a; text-align: center; }
+
 /* ---- Vào nhanh bằng tài khoản test ---- */
 .quick-divider {
   display: flex; align-items: center; gap: 10px; margin-top: 6px;

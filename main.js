@@ -1642,6 +1642,9 @@ loginForm.addEventListener('submit', async (e) => {
     myName = data.displayName || username;
     myRole = data.role || 'member';
     if (document.activeElement) document.activeElement.blur();
+    // Tài khoản Telegram chưa có tên hiển thị: qua màn hình chọn tên bắt
+    // buộc trước, server cũng chặn join tới khi đặt xong.
+    if (data.needsName) { hideLogin(); showNameOverlay(); return; }
     await connect();
   } catch (err) {
     loginError.textContent = err.message || 'Đăng nhập thất bại';
@@ -1661,19 +1664,19 @@ logoutBtn.addEventListener('click', () => {
 // Trạng thái lấy từ GET /accounts-status, poll mỗi 3 giây khi form đang hiện.
 const quickGrid = document.getElementById('quick-grid');
 const quickBtns = {};
-for (const u of ['test1', 'test2', 'test3', 'test4', 'test5']) {
+['test1', 'test2', 'test3', 'test4', 'test5'].forEach((u, i) => {
   const b = document.createElement('button');
   b.type = 'button';
   b.className = 'quick-btn';
   const nm = document.createElement('span');
-  nm.className = 'quick-name'; nm.textContent = u;
+  nm.className = 'quick-name'; nm.textContent = 'Khách vãng lai ' + (i + 1);
   const st = document.createElement('span');
   st.className = 'quick-state'; st.textContent = 'vào ngay';
   b.append(nm, st);
   b.addEventListener('click', () => quickLogin(u));
   quickGrid.appendChild(b);
   quickBtns[u] = { btn: b, stateEl: st };
-}
+});
 function renderQuickStatus(list) {
   for (const item of list || []) {
     const q = quickBtns[item.username];
@@ -1711,6 +1714,60 @@ async function quickLogin(username) {
     pollAccountsStatus();
   }
 }
+
+/* ---- Chọn tên hiển thị lần đầu (tài khoản Telegram) ----
+   Overlay bắt buộc, không nút đóng. 3 bước: nhập tên -> cảnh báo lớp 1 ->
+   xác nhận lớp 2 -> POST /set-display-name. Lỗi server hiện rõ tại chỗ. */
+const nameOverlay = document.getElementById('name-overlay');
+const nameInput = document.getElementById('name-input');
+const nameError = document.getElementById('name-error');
+const nameError3 = document.getElementById('name-error3');
+const nameSteps = [1, 2, 3].map((n) => document.getElementById('name-step' + n));
+function nameShowStep(n) {
+  nameSteps.forEach((el, i) => { el.style.display = i === n - 1 ? 'block' : 'none'; });
+}
+function showNameOverlay() {
+  nameError.textContent = '';
+  nameError3.textContent = '';
+  nameInput.value = '';
+  nameShowStep(1);
+  nameOverlay.style.display = 'flex';
+  setTimeout(() => { try { nameInput.focus(); } catch { /* bỏ qua */ } }, 60);
+}
+document.getElementById('name-next').addEventListener('click', () => {
+  const v = nameInput.value.trim().replace(/\s+/g, ' ');
+  if (v.length < 3 || v.length > 20) { nameError.textContent = 'Tên phải dài 3–20 ký tự'; return; }
+  nameError.textContent = '';
+  document.getElementById('name-chosen').textContent = v;
+  document.getElementById('name-chosen2').textContent = v;
+  nameShowStep(2);
+});
+document.getElementById('name-back1').addEventListener('click', () => nameShowStep(1));
+document.getElementById('name-back2').addEventListener('click', () => nameShowStep(2));
+document.getElementById('name-confirm1').addEventListener('click', () => { nameError3.textContent = ''; nameShowStep(3); });
+document.getElementById('name-confirm2').addEventListener('click', async () => {
+  const btn = document.getElementById('name-confirm2');
+  const v = nameInput.value.trim().replace(/\s+/g, ' ');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/set-display-name', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Auth-Token': authToken },
+      body: JSON.stringify({ name: v }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Đặt tên thất bại');
+    myName = data.displayName || v;
+    nameOverlay.style.display = 'none';
+    await connect();
+  } catch (err) {
+    // Lỗi (trùng tên / sai quy tắc / đã có tên): quay về bước nhập để sửa.
+    nameShowStep(1);
+    nameError.textContent = err.message || 'Đặt tên thất bại';
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 async function connect() {
   try {
