@@ -18,6 +18,14 @@
 //     quick-login acc đang online -> 409; /accounts-status phản ánh online.
 // 13) Feedback: POST kèm token lưu được; GET bằng token member -> 403;
 //     GET bằng token admin đọc thấy (chỉ chạy khi có env HALL_ADMIN_PASSWORD).
+// 14) Chat BỀN 200 tin (chatStore/adapter) + cooldown mềm 2s ở server (tin
+//     bị chặn không broadcast/không lưu) + tin hệ thống nhắc mỗi 15 phút
+//     (unit createReminder + server 7 phát thật trong phòng).
+// 15) Rà soát trợ cấp cho tài khoản DB qua đường production (server 7) +
+//     rescue qua engine khi chốt lệnh lỗ (unit paper/engine).
+// 16) Trí nhớ Mây khóa theo định danh ổn định: tài khoản DB -> 'db:<id>' +
+//     lưu DB (hydrate/write-through/restart vẫn nhớ); tài khoản khác nhau
+//     không lẫn; không khóa theo sessionId.
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -170,6 +178,145 @@ async function main() {
       stEmpty.active === 0 && stEmpty.busy === false, JSON.stringify(stEmpty));
   }
 
+  // --- Chat BỀN 200 tin (chatStore trên adapter) + bộ nhắc hệ thống ---
+  {
+    const { createDb: mkDb } = require('../server/db');
+    const { createChatStore, createReminder, REMINDER_TEXT } = require('../server/chatStore');
+    const cdb = mkDb({ forceMemory: true });
+    await cdb.init();
+    const store = createChatStore(cdb);
+    for (let i = 1; i <= 205; i++) {
+      await store.postUser({ senderKey: 'test1', senderName: 'Khách vãng lai 1', isAdmin: false, text: 'tin ' + i });
+    }
+    const hist = await store.recent(200);
+    check('Chat bền: ghi 205 tin -> giữ đúng 200 tin MỚI NHẤT, thứ tự cũ->mới',
+      hist.length === 200 && hist[0].text === 'tin 6' && hist[199].text === 'tin 205',
+      `n=${hist.length}, đầu=${hist[0] && hist[0].text}, cuối=${hist[199] && hist[199].text}`);
+    check('Chat bền: tin user có kind=user + name/role đúng',
+      hist[0].kind === 'user' && hist[0].name === 'Khách vãng lai 1' && hist[0].role === 'member');
+    const sys = await store.postSystem();
+    const hist2 = await store.recent(200);
+    check('Chat bền: tin hệ thống kind=system, name=null, đúng nội dung nhắc, TÍNH vào trần 200',
+      sys.kind === 'system' && sys.name === null && sys.text === REMINDER_TEXT
+        && hist2.length === 200 && hist2[199].kind === 'system',
+      `n=${hist2.length}`);
+    const store2 = createChatStore(cdb); // store mới trên CÙNG adapter = đọc lại sau "restart"
+    const hist3 = await store2.recent(200);
+    check('Chat bền: store mới trên cùng DB đọc lại đủ 200 tin (lịch sử sống ở DB, không ở RAM của store)',
+      hist3.length === 200 && hist3[0].text === 'tin 7' && hist3[199].kind === 'system',
+      `n=${hist3.length}, đầu=${hist3[0] && hist3[0].text}`);
+
+    // Bộ nhắc: hàm tách riêng, đồng hồ tiêm tay — không chờ thật.
+    let emitted = 0;
+    let audience = false;
+    const rem = createReminder({ intervalMs: 1000, hasAudience: () => audience, emit: async () => { emitted++; } });
+    await rem.tick(10000);
+    check('Reminder: phòng trống -> không phát', emitted === 0);
+    audience = true;
+    await rem.tick(10000);
+    await rem.tick(10999);
+    check('Reminder: có người nhưng chưa đủ interval -> chưa phát', emitted === 0);
+    await rem.tick(11000);
+    check('Reminder: đủ interval + có người -> phát đúng 1 lần', emitted === 1);
+    await rem.tick(11500);
+    check('Reminder: chưa đủ interval kế tiếp -> không phát thêm', emitted === 1);
+    audience = false;
+    await rem.tick(13000);
+    audience = true;
+    await rem.tick(13000);
+    await rem.tick(13999);
+    check('Reminder: phòng trống làm đồng hồ đặt lại -> có người quay lại KHÔNG bị nhắc ngay',
+      emitted === 1, `emitted=${emitted}`);
+  }
+
+  // --- Mây: trí nhớ gắn ĐỊNH DANH ỔN ĐỊNH + bền trong DB cho tài khoản DB ---
+  {
+    const npcMayMod = require('../server/npcMay');
+    const singletonDb = require('../server/db').db;
+    await singletonDb.setNpcMemory('db:4242', { visits: 3, lastItem: 'Latte', lastTaste: 'ít đường', lastVisit: '2026-12-01T00:00:00.000Z' });
+    await singletonDb.setNpcMemory('db:777', { visits: 2, lastItem: 'Trà đào', lastTaste: '', lastVisit: '2026-12-01T00:00:00.000Z' });
+    npcMayMod._resetMemoryCache(); // mô phỏng server vừa khởi động: cache RAM trống
+    await npcMayMod.hydrateMemory('db:4242');
+    await npcMayMod.hydrateMemory('db:777');
+    const snapA = npcMayMod.memorySnapshot('db:4242');
+    const snapB = npcMayMod.memorySnapshot('db:777');
+    check('Mây memory DB: hydrate từ DB -> nhớ visits + món quen đúng người',
+      snapA.visits === 3 && snapA.lastItem === 'Latte', `visits=${snapA.visits}, item=${snapA.lastItem}`);
+    check('Mây memory DB: hai tài khoản khác nhau KHÔNG lẫn trí nhớ',
+      snapB.visits === 2 && snapB.lastItem === 'Trà đào' && snapA.lastItem !== snapB.lastItem);
+    const sentM = [];
+    const mayM = npcMayMod.createMay({
+      send: (sid, type, payload) => sentM.push({ sid, type, payload }),
+      broadcast: () => {},
+      live: () => ({ count: 1, names: ['Khách DB'] }),
+    });
+    mayM.open({ sessionId: 'smem1', username: 'dbuser4242', userKey: 'db:4242', displayName: 'Khách DB', role: 'member' });
+    const openedM = sentM.find((m) => m.type === 'npc:opened');
+    check('Mây memory DB: mở phiên (sessionId bất kỳ) -> chào như khách quen, nhắc món Latte',
+      !!openedM && String(openedM.payload.greeting || '').includes('Latte'),
+      openedM ? String(openedM.payload.greeting).slice(0, 60) : 'không có npc:opened');
+    await npcMayMod.flushMemoryWrites();
+    const dbAfter = await singletonDb.getNpcMemory('db:4242');
+    check('Mây memory DB: lượt ghé được ghi BỀN xuống DB (write-through, visits 3->4)',
+      !!dbAfter && dbAfter.visits === 4, `visits=${dbAfter && dbAfter.visits}`);
+    mayM.end('smem1');
+    npcMayMod._resetMemoryCache(); // "restart" lần nữa + sessionId MỚI toanh
+    await npcMayMod.hydrateMemory('db:4242');
+    const snapBack = npcMayMod.memorySnapshot('db:4242');
+    check('Mây memory DB: sau restart + sessionId mới -> vẫn trúng trí nhớ cũ (không khóa theo sessionId)',
+      snapBack.visits === 4 && snapBack.lastItem === 'Latte',
+      `visits=${snapBack.visits}, item=${snapBack.lastItem}`);
+    await npcMayMod.addMemoryNote('db:4242', 'Khách hay ghé buổi tối');
+    const dbNote = await singletonDb.getNpcMemory('db:4242');
+    check('Mây memory DB: addMemoryNote theo userKey -> ghi chú bền trong DB (đường bridge dùng chung lớp khóa)',
+      !!dbNote && (dbNote.notes || []).includes('Khách hay ghé buổi tối'));
+  }
+
+  // --- Rà soát TRỢ CẤP cho tài khoản DB: board/log sau khi đặt tên + rescue
+  // chạy QUA ENGINE khi chốt lệnh lỗ (đường production khép kín) ---
+  {
+    const { createDb: mkDb } = require('../server/db');
+    const { createDbAccounts } = require('../server/dbAccounts');
+    const { createPaperLedger } = require('../server/paperLedger');
+    const { createTradeEngine } = require('../server/tradeEngine');
+    const wdb = mkDb({ forceMemory: true });
+    await wdb.init();
+    const wa = createDbAccounts(wdb);
+    const wpaper = createPaperLedger(wdb);
+    const wreg = await wa.registerWithCredentials(888001, 'welf_check', 'welf_check', 'matkhau123');
+    const wId = wreg.account.id;
+    await wpaper.ensure(wId);
+    await wa.setDisplayName(wId, 'Welf Check');
+    const wBoard = await wpaper.board();
+    check('Trợ cấp DB: board hiện TÊN HIỂN THỊ sau khi đặt tên (không còn login username)',
+      wBoard.some((x) => x.name === 'Welf Check' && x.balance === 500 && x.pnl === 0),
+      JSON.stringify(wBoard));
+    let wPrice = 4000;
+    const wEngine = createTradeEngine({ db: wdb, paper: wpaper, priceOf: () => wPrice, onClosed: () => {} });
+    await wEngine.restore();
+    await wpaper.applyTrade(wId, -490); // số dư 500 -> 10
+    const wt = await wEngine.openPosition(wId, { side: 'BUY', lots: 0.01 });
+    wPrice = 3900; // giá rơi $100 -> lệnh lỗ (3900-4000)*0.01*100 = -$100
+    const wClose = await wEngine.closePosition(wId, wt.id, 'manual');
+    const wAfter = await wpaper.get(wId);
+    check('Trợ cấp DB: chốt lệnh lỗ kéo số dư < $10 -> rescue NGAY khi chốt, về đúng 500, PnL KHÔNG nhảy vì trợ cấp',
+      !!wClose.rescue && wAfter.balance === 500 && wpaper.pnlOf(wAfter) === -590,
+      `balance=${wAfter.balance}, pnl=${wpaper.pnlOf(wAfter)}, rescue=${!!wClose.rescue}`);
+    const wLog = await wpaper.recentLog(20);
+    check('Trợ cấp DB: nhật ký có sự kiện rescue + trade mang tên hiển thị',
+      wLog.some((e) => e.type === 'rescue' && e.name === 'Welf Check')
+        && wLog.some((e) => e.type === 'trade' && e.name === 'Welf Check'),
+      wLog.map((e) => e.type).join(','));
+    await wpaper.applyTrade(wId, -496); // số dư 500 -> 4, cùng ngày
+    const wt2 = await wEngine.openPosition(wId, { side: 'BUY', lots: 0.01 });
+    wPrice = 3899;
+    const wClose2 = await wEngine.closePosition(wId, wt2.id, 'manual');
+    const wAfter2 = await wpaper.get(wId);
+    check('Trợ cấp DB: rơi < $10 LẦN 2 trong cùng ngày -> KHÔNG cấp nữa (rescue=null, số dư giữ nguyên sau lỗ)',
+      wClose2.rescue === null && wAfter2.balance === 3,
+      `balance=${wAfter2.balance}, rescue=${JSON.stringify(wClose2.rescue)}`);
+  }
+
   const server = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
     env: { ...process.env, PORT: String(PORT), TRADING_ENABLED: '1', INCENSE_COOLDOWN_MS: '700' },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -303,6 +450,44 @@ async function main() {
     const stAfterD = await getStatus();
     const onAfterD = Object.fromEntries((stAfterD || []).map((s) => [s.username, s.online]));
     check('/accounts-status: test3 rời phòng -> offline lại', onAfterD.test3 === false, JSON.stringify(onAfterD));
+
+    // --- Chat: cooldown MỀM 2s (server) + tin bị chặn KHÔNG vào lịch sử bền ---
+    const chatAtB2 = [];
+    roomB.onMessage('chat', (m) => chatAtB2.push(m));
+    let cooldownMsg = null;
+    roomA.onMessage('chatCooldown', (m) => { cooldownMsg = m; });
+    // 'Xin chào cả sảnh!' vừa gửi cách đây <2s (localhost chạy nhanh) —
+    // chờ qua hẳn cooldown của tin đó rồi mới bắt đầu chuỗi kiểm tra.
+    await sleep(2100);
+    roomA.send('chat', { text: 'Tin cooldown một' });
+    const cd1 = await waitFor(() => chatAtB2.find((m) => m.text === 'Tin cooldown một'), 8000, 'B nhận tin cooldown 1').catch(() => null);
+    check('Chat cooldown: tin đầu (đã qua quãng nghỉ dài) -> gửi bình thường', !!cd1);
+    cooldownMsg = null; // chỉ tính tín hiệu chặn của tin hai
+    roomA.send('chat', { text: 'Tin cooldown hai' });
+    await sleep(1500);
+    check('Chat cooldown: tin thứ 2 trong <2s bị CHẶN — B không nhận, A nhận chatCooldown remainMs>0',
+      !chatAtB2.some((m) => m.text === 'Tin cooldown hai') && !!cooldownMsg && cooldownMsg.remainMs > 0,
+      cooldownMsg ? `remainMs=${cooldownMsg.remainMs}` : 'không có chatCooldown');
+    await sleep(1600); // tổng thời gian từ tin 1 đã vượt 2s
+    roomA.send('chat', { text: 'Tin cooldown ba' });
+    const cd3 = await waitFor(() => chatAtB2.find((m) => m.text === 'Tin cooldown ba'), 8000, 'B nhận tin cooldown 3').catch(() => null);
+    check('Chat cooldown: sau 2s -> gửi lại mượt', !!cd3);
+    // Người join sau (test4): lịch sử bền có tin 1 + 3 và tin cũ, KHÔNG có tin bị chặn
+    const loginE = await login('test4', 'test4');
+    const clientE = new Client(ENDPOINT);
+    const roomE = await clientE.joinOrCreate('hall', { token: loginE.body.token });
+    let histE = null;
+    roomE.onMessage('chatHistory', (m) => { histE = m; });
+    const gotHistE = await waitFor(() => histE, 8000, 'E nhận chatHistory').catch(() => null);
+    const textsE = gotHistE ? (gotHistE.messages || []).map((m) => m.text) : [];
+    check('Chat bền (phòng thật): join sau thấy tin đã lưu, tin bị cooldown KHÔNG nằm trong lịch sử',
+      textsE.includes('Xin chào cả sảnh!') && textsE.includes('Tin cooldown một')
+        && textsE.includes('Tin cooldown ba') && !textsE.includes('Tin cooldown hai'),
+      `số tin=${textsE.length}`);
+    check('Chat bền (phòng thật): mọi tin lịch sử đều có kind user/system',
+      !!gotHistE && (gotHistE.messages || []).every((m) => m.kind === 'user' || m.kind === 'system'));
+    await roomE.leave();
+    await sleep(300);
 
     // --- Feedback (Việc 6): POST kèm token member lưu được; GET member 403;
     // GET admin đọc thấy (cần env HALL_ADMIN_PASSWORD, không ghi pass vào code) ---
@@ -1771,6 +1956,136 @@ async function main() {
       } finally {
         server6.kill('SIGTERM');
         tgMock6.close();
+      }
+    }
+
+    // --- Server 7: RÀ SOÁT TRỢ CẤP cho tài khoản DB qua đường production
+    // (bot -> login -> join -> welfare:get) + tin hệ thống nhắc 15p trong
+    // phòng thật (CHAT_REMINDER_MS rút xuống 1200ms cho test) ---
+    {
+      const PORT7 = 2585, TGPORT7 = 2586;
+      const BASE7 = `http://localhost:${PORT7}`;
+      const tgCalls7 = [];
+      const tgMock7 = http.createServer((rq, rs) => {
+        let buf = '';
+        rq.on('data', (c) => { buf += c; });
+        rq.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(buf || '{}'); } catch { /* bỏ qua */ }
+          const m = /\/bot[^/]+\/(\w+)/.exec(rq.url || '');
+          tgCalls7.push({ method: m ? m[1] : '?', body });
+          rs.writeHead(200, { 'Content-Type': 'application/json' });
+          rs.end(JSON.stringify({ ok: true, result: true }));
+        });
+      });
+      await new Promise((r) => tgMock7.listen(TGPORT7, r));
+      const server7 = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+        env: {
+          ...process.env, PORT: String(PORT7),
+          TELEGRAM_BOT_TOKEN: 'TESTTOKEN777', TELEGRAM_API_BASE: `http://localhost:${TGPORT7}`,
+          HALL_TEST_TG: '1', PUBLIC_BASE_URL: BASE7, CHAT_REMINDER_MS: '1200',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      server7.stderr.on('data', (d) => process.stderr.write('[server7-err] ' + d));
+      try {
+        await (async () => {
+          const start = Date.now();
+          for (;;) {
+            try { const r = await fetch(`${BASE7}/health`); if (r.ok) return; } catch {}
+            if (Date.now() - start > 15000) throw new Error('Server7 không lên sau 15s');
+            await sleep(300);
+          }
+        })();
+        const { REMINDER_TEXT: RT7 } = require('../server/chatStore');
+        const wh7 = tgCalls7.find((c) => c.method === 'setWebhook');
+        const secret7 = wh7 && wh7.body.secret_token;
+        let seq7 = 300;
+        const sendUpd7 = async (text, tgId, tgUser) => {
+          await fetch(`${BASE7}/telegram/webhook`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': secret7 },
+            body: JSON.stringify({
+              update_id: Math.floor(Math.random() * 1e9),
+              message: {
+                message_id: ++seq7, from: { id: tgId, username: tgUser },
+                chat: { id: tgId, type: 'private' }, text,
+              },
+            }),
+          });
+        };
+        await sendUpd7('/start', 333444555, 'welf_user');
+        await sendUpd7('welf_user', 333444555, 'welf_user');
+        await sendUpd7('welfpass1', 333444555, 'welf_user');
+        await sendUpd7('welfpass1', 333444555, 'welf_user');
+        const login7 = async (username, password) => {
+          const r = await fetch(`${BASE7}/login`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password }),
+          });
+          return { status: r.status, body: await r.json().catch(() => ({})) };
+        };
+        const lgW = await login7('welf_user', 'welfpass1');
+        const snW = await fetch(`${BASE7}/set-display-name`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': lgW.body.token },
+          body: JSON.stringify({ name: 'Welf User' }),
+        });
+        check('Server7: tài khoản DB đăng ký + đặt tên xong', snW.status === 200, `status=${snW.status}`);
+        const lgH = await login7('test1', 'test1');
+        const clientW = new Client(`ws://localhost:${PORT7}`);
+        const roomW = await clientW.joinOrCreate('hall', { token: lgW.body.token });
+        const clientH = new Client(`ws://localhost:${PORT7}`);
+        const roomH = await clientH.joinOrCreate('hall', { token: lgH.body.token });
+        // Tin hệ thống: phòng có người -> sau ~1 chu kỳ phải nhận được qua
+        // broadcast 'chat' với kind=system và đúng nguyên văn Diego chốt.
+        const sysMsgs = [];
+        roomH.onMessage('chat', (m) => { if (m && m.kind === 'system') sysMsgs.push(m); });
+        const gotSys = await waitFor(() => sysMsgs[0], 12000, 'nhận tin hệ thống nhắc').catch(() => null);
+        check('Server7: tin hệ thống tự phát khi phòng có người, kind=system, đúng nguyên văn',
+          !!gotSys && gotSys.text === RT7, gotSys ? gotSys.text.slice(0, 40) : 'không nhận được');
+        // Panel trợ cấp của tài khoản DB (đứng trước sofa đông như ca cũ)
+        let welfData = null;
+        roomW.onMessage('welfare:data', (m) => { welfData = m; });
+        roomW.send('move', { x: 16.6, y: 0, z: 9.8, rotY: 0, anim: 'idle', sitId: '' });
+        await sleep(500);
+        roomW.send('welfare:get', {});
+        const gotWelf = await waitFor(() => welfData, 8000, 'DB nhận welfare:data').catch(() => null);
+        check('Trợ cấp DB (production): panel hiện số dư $500, PnL 0, hôm nay chưa trợ cấp',
+          !!gotWelf && gotWelf.me.balance === 500 && gotWelf.me.pnl === 0 && gotWelf.me.rescuedToday === false,
+          gotWelf ? `balance=${gotWelf.me.balance}, pnl=${gotWelf.me.pnl}` : 'không nhận được');
+        check('Trợ cấp DB (production): bảng toàn sảnh GỘP đúng tài khoản DB (từ DB) + tài khoản cứng (RAM)',
+          !!gotWelf && (gotWelf.board || []).some((r) => r.name === 'Welf User')
+            && (gotWelf.board || []).some((r) => r.name === 'Khách vãng lai 1'),
+          gotWelf ? `board=${(gotWelf.board || []).map((r) => r.name).join('|')}` : '');
+        check('Trợ cấp DB (production): nhật ký gộp có sự kiện init của CẢ hai phía',
+          !!gotWelf && (gotWelf.log || []).some((e) => e.type === 'init' && e.name === 'Welf User')
+            && (gotWelf.log || []).some((e) => e.type === 'init' && e.name === 'Khách vãng lai 1'),
+          gotWelf ? (gotWelf.log || []).map((e) => `${e.type}:${e.name}`).join('|') : '');
+        const pnlW = await waitFor(() => {
+          let p = null;
+          roomH.state.players.forEach((pl) => { if (pl.name === 'Welf User') p = pl; });
+          return p && typeof p.pnl === 'number' ? p : null;
+        }, 8000, 'H thấy nhãn PnL của người chơi DB').catch(() => null);
+        check('Trợ cấp DB (production): nhãn PnL trên đầu người chơi DB khớp panel (= 0)',
+          !!pnlW && pnlW.pnl === 0 && !!gotWelf && gotWelf.me.pnl === pnlW.pnl,
+          pnlW ? `label=${pnlW.pnl}` : 'không thấy player');
+        // Người join sau: tin hệ thống đã phát nằm trong lịch sử bền
+        const lgL = await login7('test2', 'test2');
+        const clientL = new Client(`ws://localhost:${PORT7}`);
+        const roomL = await clientL.joinOrCreate('hall', { token: lgL.body.token });
+        let histL = null;
+        roomL.onMessage('chatHistory', (m) => { histL = m; });
+        const gotHistL = await waitFor(() => histL, 8000, 'L nhận chatHistory server7').catch(() => null);
+        check('Server7: tin hệ thống đã lưu bền — người join sau thấy trong lịch sử',
+          !!gotHistL && (gotHistL.messages || []).some((m) => m.kind === 'system' && m.text === RT7),
+          gotHistL ? `số tin=${(gotHistL.messages || []).length}` : 'không nhận được');
+        await roomL.leave();
+        await roomW.leave();
+        await roomH.leave();
+      } finally {
+        server7.kill('SIGTERM');
+        tgMock7.close();
       }
     }
   } catch (e) {

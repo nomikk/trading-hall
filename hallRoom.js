@@ -17,6 +17,7 @@ const welfare = require('./welfare');
 const { db } = require('./db');
 const paperLedger = require('./paperLedger');
 const { createTradeEngine } = require('./tradeEngine');
+const chatStore = require('./chatStore');
 
 class Player extends Schema {}
 defineTypes(Player, {
@@ -61,6 +62,10 @@ const INCENSE_COOLDOWN_MS = Number.isFinite(INCENSE_COOLDOWN_RAW) ? INCENSE_COOL
 // cũ, KHÔNG quyết định quyền nữa.
 const TRADING_ENABLED = process.env.TRADING_ENABLED === '1';
 const TRADE_OFF_MSG = 'Giao dịch đang tạm tắt';
+// Cooldown MỀM chat sảnh (Diego chốt 08/12/2026): mỗi tài khoản tối đa
+// 1 tin / 2 giây, kiểm ở server theo username ổn định. Env ghi đè cho test.
+const CHAT_COOLDOWN_RAW = parseInt(process.env.CHAT_COOLDOWN_MS || '2000', 10);
+const CHAT_COOLDOWN_MS = Number.isFinite(CHAT_COOLDOWN_RAW) && CHAT_COOLDOWN_RAW >= 0 ? CHAT_COOLDOWN_RAW : 2000;
 const SYMBOLS = ['XAUUSD', 'EURUSD', 'BTCUSD'];
 
 function pnlOf(pos, price) {
@@ -92,8 +97,22 @@ class HallRoom extends Room {
     this.sessionUser = new Map(); // sessionId -> username
     this.sessionAcc = new Map(); // sessionId -> bản ghi auth (kèm isDb/accountId)
     this.accountSessions = new Map(); // accountId (DB) -> sessionId đang online
-    // Chat: giữ 50 tin gần nhất trong RAM, gửi lại cho người vừa join.
-    this.chatLog = [];
+    // Chat: lịch sử BỀN 200 tin gần nhất qua chatStore (DB; không có
+    // DATABASE_URL thì adapter in-memory giữ trong RAM của tiến trình).
+    // Cooldown mềm: mốc gửi tin gần nhất theo username.
+    this.chatLastAt = new Map();
+    // Tin hệ thống nhắc nhẹ mỗi 15 phút khi phòng có người (chatStore).
+    this.chatReminder = chatStore.createReminder({
+      hasAudience: () => this.clients.length > 0,
+      emit: async () => {
+        try {
+          const msg = await chatStore.postSystem();
+          if (msg) this.broadcast('chat', msg);
+        } catch (e) {
+          console.error('[chat] ghi tin hệ thống lỗi:', e.message);
+        }
+      },
+    });
     // Dâng hương: mốc dâng gần nhất theo username (cooldown phía server).
     this.incenseLast = new Map();
 
@@ -180,6 +199,8 @@ class HallRoom extends Room {
       // Canh SL/TP cho vị thế của tài khoản DB (đóng lệnh qua onClosed).
       this.tradeEngine.tick().catch((e) => console.error('[trade] tick lỗi:', e.message));
       this.may.tick(Date.now());
+      // Nhắc hệ thống mỗi 15 phút (chỉ khi phòng có người — xem chatStore).
+      this.chatReminder.tick(Date.now()).catch(() => {});
       this._tickCount++;
       if (this._tickCount % 5 === 0 && this.feed.ready) {
         this.broadcast('candles', { candles: this.feed.snapshot(), status: this.feed.status });
@@ -341,22 +362,40 @@ class HallRoom extends Room {
     });
 
     // Chat sảnh: tên + role lấy TỪ STATE của người gửi (không tin client tự
-    // khai), cắt tối đa 300 ký tự, broadcast cho cả phòng, giữ 50 tin gần nhất.
-    this.onMessage('chat', (client, data) => {
+    // khai), cắt tối đa 300 ký tự, broadcast cho cả phòng, LƯU BỀN 200 tin
+    // gần nhất (chatStore). Cooldown mềm 2s/tài khoản: vi phạm -> không
+    // broadcast, không lưu, chỉ nhắc riêng người gửi qua 'chatCooldown'.
+    this.onMessage('chat', async (client, data) => {
       const p = this.state.players.get(client.sessionId);
-      if (!p || !data || typeof data.text !== 'string') return;
+      const username = this.sessionUser.get(client.sessionId);
+      if (!p || !username || !data || typeof data.text !== 'string') return;
       const text = data.text.trim().slice(0, 300);
       if (!text) return;
-      const msg = { name: p.name, role: p.role, text, ts: Date.now() };
-      this.chatLog.push(msg);
-      if (this.chatLog.length > 50) this.chatLog.splice(0, this.chatLog.length - 50);
-      this.broadcast('chat', msg);
+      const now = Date.now();
+      const remain = CHAT_COOLDOWN_MS - (now - (this.chatLastAt.get(username) || 0));
+      if (remain > 0) {
+        try { client.send('chatCooldown', { remainMs: remain }); } catch { /* đã rời */ }
+        return;
+      }
+      this.chatLastAt.set(username, now);
+      let msg = null;
+      try {
+        msg = await chatStore.postUser({
+          senderKey: username, senderName: p.name,
+          isAdmin: p.role === 'admin', text,
+        });
+      } catch (e) {
+        // DB ghi lỗi: chat vẫn chạy (broadcast bản tạm, chỉ là không lưu).
+        console.error('[chat] ghi DB lỗi:', e.message);
+        msg = { kind: 'user', name: p.name, role: p.role, text, ts: now };
+      }
+      if (msg) this.broadcast('chat', msg);
     });
 
     // --- Trò chuyện 1-1 với NPC Mây (quầy cafe) ---
     // Mở phiên: phải đứng gần quầy thật (server tự kiểm tra theo state vị trí,
     // không tin client). Danh tính lấy từ tài khoản — client không tự khai.
-    this.onMessage('npc:open', (client) => {
+    this.onMessage('npc:open', async (client) => {
       const p = this.state.players.get(client.sessionId);
       const username = this.sessionUser.get(client.sessionId);
       if (!p || !username) return;
@@ -364,7 +403,13 @@ class HallRoom extends Room {
       if (d > 3.4) {
         return client.send('npc:error', { code: 'far', msg: 'Tới gần quầy cafe mới nói chuyện với Mây được' });
       }
-      this.may.open({ sessionId: client.sessionId, username, displayName: p.name, role: p.role });
+      // Khóa trí nhớ ỔN ĐỊNH của Mây: tài khoản DB -> 'db:<account_id>'
+      // (không đổi theo phiên/thiết bị, trí nhớ nằm trong DB); tài khoản
+      // cứng -> username như cũ. Nạp trí nhớ từ DB vào cache trước khi mở.
+      const acc = this.sessionAcc.get(client.sessionId);
+      const userKey = acc && acc.isDb ? `db:${acc.accountId}` : username;
+      try { await this.may.hydrate(userKey); } catch { /* lỗi nạp -> Mây dùng trí nhớ trống tạm */ }
+      this.may.open({ sessionId: client.sessionId, username, userKey, displayName: p.name, role: p.role });
     });
     this.onMessage('npc:say', (client, data) => {
       this.may.say(client.sessionId, data && typeof data.text === 'string' ? data.text : '');
@@ -525,10 +570,14 @@ class HallRoom extends Room {
     }
     if (this.feed.ready) client.send('candles', { candles: this.feed.snapshot(), status: this.feed.status });
     // Gửi trễ 150ms: colyseus.js bỏ qua message tới trước khi client kịp
-    // đăng ký onMessage (chỉ resolve join xong mới đăng ký được).
-    setTimeout(() => {
+    // đăng ký onMessage (chỉ resolve join xong mới đăng ký được). Lịch sử
+    // chat đọc từ store bền (200 tin gần nhất) — lỗi đọc thì gửi rỗng.
+    setTimeout(async () => {
       try {
-        client.send('chatHistory', { messages: this.chatLog });
+        let messages = [];
+        try { messages = await chatStore.recent(200); }
+        catch (e) { console.error('[chat] đọc lịch sử lỗi:', e.message); }
+        client.send('chatHistory', { messages });
         client.send('npc:status', this.may.status());
         if (loginRescue) client.send('welfare:notify', { balance: loginRescue.balance });
         const acc2 = this.sessionAcc.get(client.sessionId);
@@ -564,4 +613,4 @@ class HallRoom extends Room {
   }
 }
 
-module.exports = { HallRoom, pnlOf, TRADING_ENABLED };
+module.exports = { HallRoom, pnlOf, TRADING_ENABLED, CHAT_COOLDOWN_MS };

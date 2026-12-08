@@ -1812,6 +1812,12 @@ async function connect() {
       renderMyPositions();
     });
     room.onMessage('chat', (msg) => addChatMessage(msg));
+    // Cooldown mềm 2s phía server: tin bị chặn -> nhắc nhỏ thoáng qua và
+    // trả lại nội dung vừa gõ vào ô nhập (nếu đang trống) để gửi lại.
+    room.onMessage('chatCooldown', () => {
+      showToast('Bạn gửi hơi nhanh, đợi một chút nhé');
+      if (lastChatText && !chatInput.value) chatInput.value = lastChatText;
+    });
     room.onMessage('chatHistory', (msg) => {
       chatList.innerHTML = '';
       chatHasHistory = true;
@@ -2531,6 +2537,20 @@ function addChatMessage(msg, fromHistory) {
   if (!msg || typeof msg.text !== 'string' || !msg.text) return;
   const empty = chatList.querySelector('.chat-empty');
   if (empty) empty.remove();
+  // Tin HỆ THỐNG (nhắc nhẹ 15 phút): căn giữa, chữ xám nhỏ, không tên,
+  // không bong bóng — khác hẳn tin người dùng.
+  if (msg.kind === 'system') {
+    const row = document.createElement('div');
+    row.className = 'chat-row system';
+    const p = document.createElement('p');
+    p.className = 'chat-system';
+    p.textContent = msg.text;
+    row.appendChild(p);
+    chatList.appendChild(row);
+    while (chatList.children.length > 200) chatList.removeChild(chatList.firstChild);
+    if (chatOpen) scrollChatToBottom();
+    return;
+  }
   const mine = msg.name === myName;
   const row = document.createElement('div');
   row.className = 'chat-row ' + (mine ? 'mine' : 'other');
@@ -2552,7 +2572,7 @@ function addChatMessage(msg, fromHistory) {
   col.appendChild(bubble);
   row.appendChild(col);
   chatList.appendChild(row);
-  while (chatList.children.length > 50) chatList.removeChild(chatList.firstChild); // khớp giới hạn 50 tin phía server
+  while (chatList.children.length > 200) chatList.removeChild(chatList.firstChild); // khớp giới hạn 200 tin phía server
   if (chatOpen) scrollChatToBottom();
   else if (!fromHistory) {
     chatUnread++;
@@ -2560,11 +2580,13 @@ function addChatMessage(msg, fromHistory) {
     chatBadge.style.display = 'inline-block';
   }
 }
+let lastChatText = '';
 chatForm.addEventListener('submit', (e) => {
   e.preventDefault();
   const text = chatInput.value.trim();
   if (!text || !room) return;
-  room.send('chat', { text: text.slice(0, 300) });
+  lastChatText = text.slice(0, 300);
+  room.send('chat', { text: lastChatText });
   chatInput.value = '';
 });
 

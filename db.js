@@ -72,7 +72,41 @@ const MIGRATIONS = [
      amount NUMERIC NOT NULL DEFAULT 0,
      ts TIMESTAMPTZ DEFAULT now()
    )`,
+  // Lịch sử chat sảnh BỀN (Diego chốt 08/12/2026): giữ 200 tin gần nhất,
+  // cắt tỉa ngay khi ghi. kind: 'user' | 'system' (tin nhắc hệ thống 15p).
+  `CREATE TABLE IF NOT EXISTS chat_messages (
+     id SERIAL PRIMARY KEY,
+     sender_key TEXT NOT NULL,
+     sender_name TEXT,
+     is_admin BOOLEAN NOT NULL DEFAULT false,
+     kind TEXT NOT NULL DEFAULT 'user',
+     text TEXT NOT NULL,
+     created_at TIMESTAMPTZ DEFAULT now()
+   )`,
+  // Trí nhớ NPC Mây cho tài khoản DB: khóa theo định danh ổn định
+  // 'db:<account_id>', data là JSON của bản ghi trí nhớ — Render restart
+  // không quên khách quen. Tài khoản cứng vẫn lưu file như cũ (npcMay.js).
+  `CREATE TABLE IF NOT EXISTS npc_memory (
+     account_key TEXT PRIMARY KEY,
+     data TEXT NOT NULL,
+     updated_at TIMESTAMPTZ DEFAULT now()
+   )`,
 ];
+
+const CHAT_KEEP = 200;
+
+function normChat(r) {
+  if (!r) return null;
+  return {
+    id: Number(r.id),
+    sender_key: r.sender_key,
+    sender_name: r.sender_name || null,
+    is_admin: !!r.is_admin,
+    kind: r.kind === 'system' ? 'system' : 'user',
+    text: r.text,
+    ts: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
+  };
+}
 
 const numOrNull = (v) => (v === null || v === undefined ? null : Number(v));
 
@@ -288,6 +322,42 @@ function createPgDb(connectionString) {
         balance: Number(r.balance), contributions: Number(r.contributions),
       }));
     },
+    // ---- Chat sảnh bền (giữ 200 tin gần nhất) ----
+    async addChatMessage({ senderKey, senderName, isAdmin, kind, text }) {
+      const rows = await query(
+        `INSERT INTO chat_messages (sender_key, sender_name, is_admin, kind, text)
+         VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+        [senderKey, senderName || null, !!isAdmin, kind === 'system' ? 'system' : 'user', text],
+      );
+      // Cắt tỉa: chỉ giữ CHAT_KEEP tin mới nhất (theo id tăng dần).
+      await query(
+        `DELETE FROM chat_messages WHERE id NOT IN (
+           SELECT id FROM chat_messages ORDER BY id DESC LIMIT $1)`,
+        [CHAT_KEEP],
+      );
+      return normChat(rows[0]);
+    },
+    async listChatMessages(limit = CHAT_KEEP) {
+      const rows = await query(
+        `SELECT * FROM (SELECT * FROM chat_messages ORDER BY id DESC LIMIT $1) t
+         ORDER BY id ASC`,
+        [Math.max(1, Math.min(CHAT_KEEP, limit))],
+      );
+      return rows.map(normChat);
+    },
+    // ---- Trí nhớ NPC Mây (tài khoản DB) ----
+    async getNpcMemory(accountKey) {
+      const rows = await query('SELECT data FROM npc_memory WHERE account_key = $1', [accountKey]);
+      if (!rows[0]) return null;
+      try { return JSON.parse(rows[0].data); } catch { return null; }
+    },
+    async setNpcMemory(accountKey, data) {
+      await query(
+        `INSERT INTO npc_memory (account_key, data, updated_at) VALUES ($1, $2, now())
+         ON CONFLICT (account_key) DO UPDATE SET data = EXCLUDED.data, updated_at = now()`,
+        [accountKey, JSON.stringify(data || {})],
+      );
+    },
     // Xóa tài khoản DB + toàn bộ dữ liệu gắn theo (admin dùng để reset cho
     // Diego test lại luồng bot). Chỉ xóa trong các bảng DB — tài khoản cứng
     // không nằm ở đây nên không bị ảnh hưởng.
@@ -297,6 +367,7 @@ function createPgDb(connectionString) {
       await query('DELETE FROM trades WHERE account_id = $1', [id]);
       await query('DELETE FROM paper_events WHERE account_id = $1', [id]);
       await query('DELETE FROM paper_accounts WHERE account_id = $1', [id]);
+      await query('DELETE FROM npc_memory WHERE account_key = $1', ['db:' + id]);
       await query('DELETE FROM accounts WHERE id = $1', [id]);
       return true;
     },
@@ -315,8 +386,11 @@ function createMemoryDb() {
   const paper = new Map();   // account_id -> paper_accounts row
   const trades = new Map();  // id -> trades row
   const events = [];         // paper_events rows (kèm _seq để sắp xếp)
+  const chat = [];           // chat_messages rows (cũ -> mới), cắt ở CHAT_KEEP
+  const npcMem = new Map();  // account_key -> object trí nhớ Mây (bản sao sâu)
   let nextId = 1;
   let nextTradeId = 1;
+  let nextChatId = 1;
   let eventSeq = 0;
 
   function findBy(pred) {
@@ -442,11 +516,35 @@ function createMemoryDb() {
         };
       });
     },
+    // ---- Chat sảnh bền (mô phỏng đúng interface bản pg) ----
+    async addChatMessage({ senderKey, senderName, isAdmin, kind, text }) {
+      const row = {
+        id: nextChatId++, sender_key: senderKey, sender_name: senderName || null,
+        is_admin: !!isAdmin, kind: kind === 'system' ? 'system' : 'user',
+        text, created_at: new Date().toISOString(),
+      };
+      chat.push(row);
+      if (chat.length > CHAT_KEEP) chat.splice(0, chat.length - CHAT_KEEP);
+      return normChat({ ...row });
+    },
+    async listChatMessages(limit = CHAT_KEEP) {
+      const n = Math.max(1, Math.min(CHAT_KEEP, limit));
+      return chat.slice(-n).map((r) => normChat({ ...r }));
+    },
+    // ---- Trí nhớ NPC Mây (mô phỏng đúng interface bản pg) ----
+    async getNpcMemory(accountKey) {
+      const d = npcMem.get(accountKey);
+      return d ? JSON.parse(JSON.stringify(d)) : null;
+    },
+    async setNpcMemory(accountKey, data) {
+      npcMem.set(accountKey, JSON.parse(JSON.stringify(data || {})));
+    },
     async deleteAccount(id) {
       const nid = Number(id);
       if (!byId.has(nid)) return false;
       byId.delete(nid);
       paper.delete(nid);
+      npcMem.delete('db:' + nid);
       for (const [tid, t] of trades) if (t.account_id === nid) trades.delete(tid);
       for (let i = events.length - 1; i >= 0; i--) {
         if (events[i].account_id === nid) events.splice(i, 1);
@@ -499,4 +597,4 @@ function initSingleton() {
   return singletonReady;
 }
 
-module.exports = { createDb, db: singleton, initDb: initSingleton, dbError, _crypto: crypto };
+module.exports = { createDb, db: singleton, initDb: initSingleton, dbError, CHAT_KEEP, _crypto: crypto };

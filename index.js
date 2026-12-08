@@ -153,13 +153,22 @@ app.post('/npc/reply', (req, res) => {
 
 // Muse ghi/gộp một dòng tóm tắt vào trí nhớ của khách sau phiên (chỉ thêm
 // vào, không ghi đè dữ liệu cũ — xem addMemoryNote trong npcMay.js).
-app.post('/npc/memory', (req, res) => {
+// Khóa trí nhớ: ưu tiên userKey trong phong bì ('db:<account_id>' cho tài
+// khoản Telegram — trí nhớ bền trong DB); thiếu thì rơi về username (cũ).
+app.post('/npc/memory', async (req, res) => {
   if (!requireAdmin(req, res)) return;
   const body = req.body || {};
+  const userKey = typeof body.userKey === 'string' ? body.userKey.trim() : '';
   const username = typeof body.username === 'string' ? body.username.trim() : '';
   const note = typeof body.note === 'string' ? body.note : '';
-  if (!username || !note.trim()) return res.status(400).json({ ok: false, error: 'Thiếu username hoặc note' });
-  res.json({ ok: npcMay.addMemoryNote(username, note) });
+  const key = userKey || username;
+  if (!key || !note.trim()) return res.status(400).json({ ok: false, error: 'Thiếu username hoặc note' });
+  try {
+    res.json({ ok: await npcMay.addMemoryNote(key, note) });
+  } catch (e) {
+    console.error('[npc/memory] lỗi:', e.message);
+    res.status(500).json({ ok: false, error: 'Ghi trí nhớ thất bại' });
+  }
 });
 
 // Đặt tên hiển thị cho tài khoản DB — BẤT BIẾN: chỉ khi tên đang trống;

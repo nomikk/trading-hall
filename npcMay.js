@@ -44,8 +44,9 @@
 // - 2 phút không tương tác -> kết thúc (nhắc "còn đó không?" ở giây 90).
 // - 5 tin vô nghĩa LIÊN TIẾP -> kết thúc lịch sự + cooldown 5 phút với Mây.
 // - Trần phiên: 30 lượt hoặc 20 phút.
-// Trí nhớ theo username lưu ở data/npc-may-memory.json (cùng mẫu feedback.js;
-// mất khi Render reset đĩa — chấp nhận ở giai đoạn này).
+// Trí nhớ khóa theo ĐỊNH DANH ỔN ĐỊNH (không theo sessionId): tài khoản
+// cứng theo username, lưu file data/npc-may-memory.json; tài khoản DB theo
+// 'db:<account_id>', lưu xuống DB (bảng npc_memory) — xem khối trí nhớ ở dưới.
 
 const fs = require('fs');
 const path = require('path');
@@ -99,52 +100,115 @@ const MWAPI_FALLBACKS = [
 // Tin user tổng hợp cho lượt mở phiên ở chế độ MWAPI (không lưu vào history).
 const MWAPI_OPEN_MSG = '[Khách vừa tới quầy và mở phiên trò chuyện. Hãy chào khách trong vai Mây. Nếu phần ngữ cảnh cho biết khách quen (đã ghé nhiều lần, có món quen) thì chào như khách quen và nhắc món cũ; nếu khách mới thì chào và giới thiệu quầy ngắn gọn.]';
 
-/* ================= Trí nhớ khách (theo username) ================= */
+/* ================= Trí nhớ khách (khóa theo ĐỊNH DANH ỔN ĐỊNH) =================
+   Khóa trí nhớ (userKey) do hallRoom cấp khi mở phiên — KHÔNG BAO GIỜ là
+   sessionId của Colyseus (đổi mỗi lần reconnect):
+   - Tài khoản DB (Telegram): 'db:<account_id>' — id không đổi theo phiên/
+     thiết bị, và bản ghi được LƯU XUỐNG DB (bảng npc_memory qua adapter
+     db.js) để Render restart không quên khách quen. RAM ở đây chỉ là cache;
+     hallRoom gọi hydrateMemory(userKey) nạp từ DB trước khi mở phiên.
+   - Tài khoản cứng: username đăng nhập — giữ nguyên hành vi cũ (cache RAM
+     + file data/npc-may-memory.json).
+   Cả hai đường não (bridge claude qua phong bì + mwapi qua system prompt)
+   đều đọc qua memorySnapshot(userKey) và ghi qua cùng lớp này. */
+const { db: memoryDb } = require('./db');
+
+const isDbKey = (key) => typeof key === 'string' && key.startsWith('db:');
+
 let memory = {};
-try {
-  const obj = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-  if (obj && typeof obj === 'object') memory = obj;
-} catch { /* chưa có file -> trí nhớ trống */ }
+function loadFileMemory() {
+  try {
+    const obj = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    if (obj && typeof obj === 'object') return obj;
+  } catch { /* chưa có file -> trí nhớ trống */ }
+  return {};
+}
+memory = loadFileMemory();
+
+const hydratedDbKeys = new Set(); // khóa db: đã nạp từ DB trong tiến trình này
+const pendingDbWrites = new Set(); // promise ghi DB đang bay (test chờ flush)
+
+function persistDbKey(key) {
+  if (!memory[key]) return;
+  const snapshot = JSON.parse(JSON.stringify(memory[key]));
+  const p = Promise.resolve()
+    .then(() => memoryDb.setNpcMemory(key, snapshot))
+    .catch((e) => console.warn('[npc-may] Ghi trí nhớ DB lỗi:', e.message))
+    .finally(() => pendingDbWrites.delete(p));
+  pendingDbWrites.add(p);
+}
 
 function saveMemory() {
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
-    const keys = Object.keys(memory);
+    // File chỉ giữ khóa legacy (tài khoản cứng); khóa db: sống ở DB.
+    const legacy = {};
+    for (const k of Object.keys(memory)) if (!isDbKey(k)) legacy[k] = memory[k];
+    const keys = Object.keys(legacy);
     if (keys.length > MEM_MAX) {
-      keys.sort((a, b) => String(memory[a].lastVisit || '').localeCompare(String(memory[b].lastVisit || '')));
-      for (const k of keys.slice(0, keys.length - MEM_MAX)) delete memory[k];
+      keys.sort((a, b) => String(legacy[a].lastVisit || '').localeCompare(String(legacy[b].lastVisit || '')));
+      for (const k of keys.slice(0, keys.length - MEM_MAX)) delete legacy[k];
     }
-    fs.writeFileSync(FILE, JSON.stringify(memory, null, 2));
+    fs.writeFileSync(FILE, JSON.stringify(legacy, null, 2));
   } catch (e) {
     console.warn('[npc-may] Không ghi được trí nhớ:', e.message);
   }
+  for (const k of Object.keys(memory)) if (isDbKey(k)) persistDbKey(k);
 }
 
-function memOf(username) {
-  if (!memory[username]) memory[username] = { visits: 0, lastItem: '', lastTaste: '', lastVisit: '' };
-  return memory[username];
+// Nạp trí nhớ của 1 khóa db: từ DB vào cache (chỉ nạp 1 lần/tiến trình).
+// Lỗi DB -> dùng bản ghi trống tạm thời, KHÔNG chặn cuộc trò chuyện.
+async function hydrateMemory(key) {
+  if (!isDbKey(key) || hydratedDbKeys.has(key)) return memory[key] || null;
+  hydratedDbKeys.add(key);
+  try {
+    const data = await memoryDb.getNpcMemory(key);
+    if (data && typeof data === 'object') memory[key] = { visits: 0, lastItem: '', lastTaste: '', lastVisit: '', ...data };
+  } catch (e) {
+    console.warn('[npc-may] Nạp trí nhớ DB lỗi:', e.message);
+  }
+  return memory[key] || null;
+}
+
+// Chờ mọi lượt ghi DB đang bay hoàn tất (test dùng để khẳng định đã bền).
+async function flushMemoryWrites() {
+  while (pendingDbWrites.size) await Promise.all([...pendingDbWrites]);
+}
+
+// CHỈ CHO TEST: xóa cache RAM + cờ đã-nạp (mô phỏng server khởi động lại)
+// — dữ liệu DB và file không bị đụng; khóa legacy được nạp lại từ file.
+function _resetMemoryCache() {
+  memory = loadFileMemory();
+  hydratedDbKeys.clear();
+}
+
+function memOf(key) {
+  if (!memory[key]) memory[key] = { visits: 0, lastItem: '', lastTaste: '', lastVisit: '' };
+  return memory[key];
 }
 
 // Bản sao đóng băng của trí nhớ một khách — đính vào phong bì gửi Muse để
-// Muse trả lời có nhớ khách mà không cần đọc file.
-function memorySnapshot(username) {
-  return JSON.parse(JSON.stringify(memOf(username)));
+// Muse trả lời có nhớ khách mà không cần đọc file/DB.
+function memorySnapshot(key) {
+  return JSON.parse(JSON.stringify(memOf(key)));
 }
 
 // Muse chưng cất trí nhớ sau phiên (POST /npc/memory): GỘP thêm một dòng
 // tóm tắt vào mem.notes — chỉ thêm, không ghi đè các trường cũ (món quen,
 // số lần ghé... giữ nguyên). Trùng nguyên văn thì bỏ qua; giữ tối đa 20 dòng
-// gần nhất.
-function addMemoryNote(username, note) {
-  const u = String(username || '').trim();
+// gần nhất. key = userKey nếu biết ('db:<id>'), không thì username (cũ).
+async function addMemoryNote(key, note) {
+  const u = String(key || '').trim();
   const n = String(note || '').trim().slice(0, 300);
   if (!u || !n) return false;
+  await hydrateMemory(u);
   const mem = memOf(u);
   if (!Array.isArray(mem.notes)) mem.notes = [];
   if (!mem.notes.includes(n)) mem.notes.push(n);
   if (mem.notes.length > 20) mem.notes.splice(0, mem.notes.length - 20);
   mem.lastVisit = new Date().toISOString();
   saveMemory();
+  await flushMemoryWrites();
   return true;
 }
 
@@ -503,6 +567,7 @@ function createMay(hooks) {
     env.id = 'env_' + (++envSeq) + '_' + Date.now().toString(36);
     env.sessionId = s.sessionId;
     env.username = s.username;
+    env.userKey = s.userKey;
     env.displayName = s.name;
     env.ts = Date.now();
     inbox.push(env);
@@ -546,7 +611,7 @@ function createMay(hooks) {
   // Engine là hàm thuần theo ctx (không giữ state toàn cục) nên chạy song
   // song cho nhiều phiên không lẫn nhau.
   function scriptedSay(s, text, f) {
-    const mem = memOf(s.username);
+    const mem = memOf(s.userKey);
     const live = typeof hooks.live === 'function' ? hooks.live() : null;
     const r = reply({ text, f, name: s.name, mem, turns: s.turns, live });
     if (r.items && r.items.length) {
@@ -591,7 +656,7 @@ function createMay(hooks) {
     const system = npcProfile.buildSystemPrompt({
       name: s.name,
       username: s.username,
-      memory: memorySnapshot(s.username),
+      memory: memorySnapshot(s.userKey),
       live: typeof hooks.live === 'function' ? hooks.live() : null,
     });
     const messages = kind === 'open'
@@ -622,7 +687,10 @@ function createMay(hooks) {
     });
   }
 
-  function open({ sessionId, username, displayName, role }) {
+  function open({ sessionId, username, userKey, displayName, role }) {
+    // userKey = khóa trí nhớ ổn định ('db:<id>' hoặc username); thiếu thì
+    // rơi về username như hành vi cũ.
+    userKey = userKey || username;
     const now = Date.now();
     if (cooldowns.get(username) > now) {
       hooks.send(sessionId, 'npc:error', { code: 'cooldown', msg: 'Mình vừa nói chuyện xong, anh cho em nghỉ một chút rồi quay lại sau.' });
@@ -663,12 +731,12 @@ function createMay(hooks) {
         return false;
       }
     }
-    const mem = memOf(username);
+    const mem = memOf(userKey);
     mem.visits += 1;
     mem.lastVisit = new Date().toISOString();
     saveMemory();
     const s = {
-      sessionId, username, name: displayName, role,
+      sessionId, username, userKey, name: displayName, role,
       turns: 0, startedAt: now, lastActiveAt: now, awayUntil: 0,
       nonsenseStreak: 0, lastFolded: '', reminded: false, jokedSpam: false, pending: false,
       history: [], pendingEnvelopes: 0, brainSince: 0, brainHoldSent: false,
@@ -691,7 +759,7 @@ function createMay(hooks) {
         kind: 'open',
         text: '',
         note: 'Khách vừa tới quầy và mở phiên trò chuyện. Hãy chào khách trong vai Mây, dùng trí nhớ khách đính kèm nếu có.',
-        memory: memorySnapshot(username),
+        memory: memorySnapshot(userKey),
         live: typeof hooks.live === 'function' ? hooks.live() : null,
         history: [],
       });
@@ -753,7 +821,7 @@ function createMay(hooks) {
       // scripted): khách gọi món rõ ràng -> cập nhật món quen + khẩu vị.
       const found = findItems(f);
       if (found.length) {
-        const mem = memOf(s.username);
+        const mem = memOf(s.userKey);
         const last = found[found.length - 1];
         mem.lastItem = last.name;
         mem.lastTaste = last.taste || '';
@@ -786,7 +854,7 @@ function createMay(hooks) {
         enqueue(s, {
           kind: 'say',
           text,
-          memory: memorySnapshot(s.username),
+          memory: memorySnapshot(s.userKey),
           live: typeof hooks.live === 'function' ? hooks.live() : null,
           history: s.history.slice(-10),
         });
@@ -892,7 +960,8 @@ function createMay(hooks) {
   return {
     open, say, away, end, onLeave, tick, status, POS: MAY_POS,
     brainEnabled: BRAIN_CLAUDE, brainMode: BRAIN_MODE, brainList, brainReply,
+    hydrate: hydrateMemory, flushMemory: flushMemoryWrites,
   };
 }
 
-module.exports = { createMay, reply, greeting, isNonsense, fold, MAY_POS, addMemoryNote, memorySnapshot, BRAIN_CLAUDE, BRAIN_MWAPI, BRAIN_MODE, MAX_SESSIONS };
+module.exports = { createMay, reply, greeting, isNonsense, fold, MAY_POS, addMemoryNote, memorySnapshot, hydrateMemory, flushMemoryWrites, _resetMemoryCache, BRAIN_CLAUDE, BRAIN_MWAPI, BRAIN_MODE, MAX_SESSIONS };
