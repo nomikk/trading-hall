@@ -242,7 +242,9 @@ class HallRoom extends Room {
       const username = this.sessionUser.get(client.sessionId);
       if (!p || !username) return;
       const d = Math.hypot(p.x - INCENSE.x, p.z - INCENSE.z);
-      if (d > 3.4) return client.send('incense:denied', { remainMs: 0, reason: 'far' });
+      // Bán kính dâng hương 5.1m (Diego chốt tăng +50% từ 3.4m, 08/12) —
+      // phải khớp radius của điểm 'incense' trong INTERACTABLES phía client.
+      if (d > 5.1) return client.send('incense:denied', { remainMs: 0, reason: 'far' });
       const now = Date.now();
       const remain = INCENSE_COOLDOWN_MS - (now - (this.incenseLast.get(username) || 0));
       if (remain > 0) return client.send('incense:denied', { remainMs: remain, reason: 'cooldown' });

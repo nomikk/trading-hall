@@ -322,32 +322,33 @@ async function main() {
     check('Server 1 (env TRADING_ENABLED=1): state.tradingEnabled = true',
       roomB.state.tradingEnabled === true, `tradingEnabled=${roomB.state.tradingEnabled}`);
 
-    // --- Trợ cấp xã hội: welfare:get cạnh sofa lounge (vị trí mới) + PnL + reset ---
+    // --- Trợ cấp xã hội: welfare:get cạnh sofa lounge ĐÔNG tựa tường (vị trí mới) + PnL + reset ---
     let welfareData = null;
     roomA.onMessage('welfare:data', (m) => { welfareData = m; });
     // Vị trí CŨ NHẤT (bàn quầy ở x=5.2, đã bỏ): đứng đó xin dữ liệu phải
-    // bị từ chối khoảng cách (server WELFARE nay ở sofa lounge 14.4,9.8)
+    // bị từ chối khoảng cách (server WELFARE nay ở sofa đông 18.3,9.8)
     roomA.send('move', { x: 5.2, y: 0, z: 15.6, rotY: 0, anim: 'idle', sitId: '' });
     await sleep(500);
     roomA.send('welfare:get', {});
     await sleep(1200);
     check('Welfare: đứng ở vị trí cũ (x=5.2) -> bị từ chối khoảng cách, không nhận welfare:data',
       welfareData === null, welfareData ? 'vẫn nhận được dữ liệu' : 'đúng, không có dữ liệu');
-    // Vị trí sofa DỰNG TẠM vòng trước (14.6, 15.55 trước kệ sách, đã xóa):
-    // đứng đó cũng phải bị từ chối
-    roomA.send('move', { x: 14.6, y: 0, z: 14.9, rotY: 0, anim: 'idle', sitId: '' });
+    // Vị trí vòng trước (sofa lounge phía TÂY 14.4,9.8, NPC đã dời đi):
+    // đứng ngay chỗ NPC từng ngồi cũng phải bị từ chối (cách sofa đông
+    // 3.9m > giới hạn 3.6m)
+    roomA.send('move', { x: 14.4, y: 0, z: 9.8, rotY: 0, anim: 'idle', sitId: '' });
     await sleep(500);
     roomA.send('welfare:get', {});
     await sleep(1200);
-    check('Welfare: đứng ở vị trí sofa tạm vòng trước (14.6,14.9) -> bị từ chối khoảng cách',
+    check('Welfare: đứng ở sofa tây (chỗ NPC vòng trước, 14.4,9.8) -> bị từ chối khoảng cách',
       welfareData === null, welfareData ? 'vẫn nhận được dữ liệu' : 'đúng, không có dữ liệu');
-    // Vị trí MỚI: đứng trước sofa lounge phía tây (phía bàn dài, x=16.2,
-    // z=9.8 — cách NPC ngồi ở 14.4,9.8 đúng 1.8m) -> nhận dữ liệu
-    roomA.send('move', { x: 16.2, y: 0, z: 9.8, rotY: 0, anim: 'idle', sitId: '' });
+    // Vị trí MỚI: đứng trước sofa lounge phía ĐÔNG tựa tường (phía bàn
+    // dài, x=16.6, z=9.8 — cách NPC ngồi ở 18.3,9.8 đúng 1.7m) -> nhận dữ liệu
+    roomA.send('move', { x: 16.6, y: 0, z: 9.8, rotY: 0, anim: 'idle', sitId: '' });
     await sleep(500);
     roomA.send('welfare:get', {});
     const gotWelfare = await waitFor(() => welfareData, 8000, 'A nhận welfare:data').catch(() => null);
-    check('Welfare: đứng trước sofa lounge (vị trí mới) -> nhận welfare:data, số dư khởi điểm đúng 500, PnL 0',
+    check('Welfare: đứng trước sofa đông tựa tường (vị trí mới) -> nhận welfare:data, số dư khởi điểm đúng 500, PnL 0',
       !!gotWelfare && gotWelfare.me.balance === 500 && gotWelfare.me.pnl === 0 && gotWelfare.me.rescuedToday === false,
       gotWelfare ? `balance=${gotWelfare.me.balance}, pnl=${gotWelfare.me.pnl}` : 'không nhận được');
     check('Welfare: bảng toàn sảnh có cả test1 + test2, log có sự kiện khởi tạo của test1',
@@ -409,6 +410,26 @@ async function main() {
       8000, 'B nhận incense:event lần 4 (anim rác)').catch(() => null);
     check('Hương: offer {anim:"nhay-mua"} -> server ép event về anim "vai"',
       !!evBogus && evBogus.anim === 'vai', evBogus ? `anim=${evBogus.anim}` : 'không nhận được event lần 4');
+    // Bán kính MỚI 5.1m (tăng +50% từ 3.4m): đứng cách lư 4.5m — ngoài
+    // bán kính cũ, trong bán kính mới -> offer vẫn hợp lệ
+    await sleep(900);
+    roomA.send('move', { x: 0, y: 0, z: 12.1, rotY: 0, anim: 'idle', sitId: '' });
+    await sleep(500);
+    roomA.send('incense:offer', {});
+    const evFar = await waitFor(() => incenseEvents.filter((e) => e.displayName === 'test1')[4] || null,
+      8000, 'B nhận incense:event lần 5 (cách 4.5m)').catch(() => null);
+    check('Hương: đứng cách lư 4.5m (bán kính mới 5.1m) -> offer hợp lệ, có event',
+      !!evFar, evFar ? 'có event lần 5' : 'không nhận được event lần 5');
+    // Ngoài bán kính mới: cách lư 5.7m -> denied 'far' (server xét khoảng
+    // cách trước cooldown nên denied tới ngay cả khi còn cooldown)
+    incenseDenied = null;
+    roomA.send('move', { x: 0, y: 0, z: 10.9, rotY: 0, anim: 'idle', sitId: '' });
+    await sleep(500);
+    roomA.send('incense:offer', {});
+    const deniedFar = await waitFor(() => incenseDenied, 8000, 'A nhận incense:denied far').catch(() => null);
+    check('Hương: đứng cách lư 5.7m (ngoài bán kính 5.1m) -> denied reason "far"',
+      !!deniedFar && deniedFar.reason === 'far',
+      deniedFar ? `reason=${deniedFar.reason}` : 'không nhận được denied');
 
     // --- NPC Mây: phiên trò chuyện 1-1 ở quầy cafe (npcMay.js) ---
     const npcA = { opened: null, replies: [], errors: [] };

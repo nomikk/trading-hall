@@ -44,14 +44,17 @@ const MAY = { x: -17.55, z: 10.4 };
 // điểm này để kiểm tra khoảng cách + cooldown khi nhận 'incense:offer'.
 const INCENSE = { x: 0, z: 16.6 };
 
-// Nhân viên TRỢ CẤP XÃ HỘI: NGỒI trên sofa lounge CÓ SẴN phía tây của khu
-// lounge nam-đông (sofa dài tại 14.35, 9 quay mặt +x về phía bàn dài; NPC
-// chiếm chỗ ngồi đầu nam sofa_3 cũ tại 14.4, 9.8 — đầu gần kệ sách hơn,
-// chỗ sofa_2 ở đầu bắc vẫn để người chơi ngồi). Tĩnh như Mây, không chat —
-// chỉ mở panel trợ cấp. Server kiểm tra khoảng cách khi nhận 'welfare:get'.
+// Nhân viên TRỢ CẤP XÃ HỘI: NGỒI trên sofa lounge CÓ SẴN phía ĐÔNG của khu
+// lounge nam-đông — chiếc sofa TỰA VÀO TƯỜNG đông (addSofa(18.35, 9, π/2)
+// phía client: lưng áp tường x≈19.4, mặt hướng −x về phía bàn dài); NPC
+// chiếm chỗ ngồi đầu nam sofa_1 cũ tại 18.3, 9.8, chỗ sofa_0 ở đầu bắc
+// vẫn để người chơi ngồi; sofa_3 của sofa tây đã trả lại cho người chơi.
+// Tĩnh như Mây, không chat — chỉ mở panel trợ cấp. Server kiểm tra khoảng
+// cách khi nhận 'welfare:get'.
 // (Lịch sử dời chỗ: bàn quầy x=5.2 -> sofa dựng tạm trước kệ sách 14.6,15.55
-// -> sofa lounge có sẵn, theo yêu cầu của Diego 08/12.)
-const WELFARE = { x: 14.4, z: 9.8 };
+// -> sofa lounge tây -> sofa lounge ĐÔNG tựa tường, theo yêu cầu của
+// Diego 08/12.)
+const WELFARE = { x: 18.3, z: 9.8 };
 
 // 3 bàn ăn tròn khu cà phê (phía tây) — bản Single.
 const DINING_TABLES = [

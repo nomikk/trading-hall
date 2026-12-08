@@ -43,11 +43,12 @@ for (const [tx, tz] of DINING_TABLE_POS) {
   }
 }
 SEATS.push({ id: 'sofa_0', x: 18.3, z: 8.2, yaw: Math.PI / 2, sitY: 0.48, standBack: -2.85 });
-SEATS.push({ id: 'sofa_1', x: 18.3, z: 9.8, yaw: Math.PI / 2, sitY: 0.48, standBack: -2.85 });
+// Chỗ sofa_1 (18.3, 9.8 — đầu nam sofa lounge phía ĐÔNG, chiếc tựa vào
+// tường đông) do NPC trợ cấp xã hội ngồi cố định nên KHÔNG đưa vào SEATS:
+// người chơi không ngồi đè lên NPC được. Đầu bắc sofa_0 phía trên vẫn ngồi
+// bình thường. (Sofa tây đã trả lại đủ 2 chỗ sofa_2 + sofa_3.)
 SEATS.push({ id: 'sofa_2', x: 14.4, z: 8.2, yaw: -Math.PI / 2, sitY: 0.48, standBack: -3.0 });
-// Chỗ sofa_3 (14.4, 9.8 — đầu nam sofa lounge phía tây, gần kệ sách hơn)
-// do NPC trợ cấp xã hội ngồi cố định nên KHÔNG đưa vào SEATS: người chơi
-// không ngồi đè lên NPC được. Đầu bắc sofa_2 phía trên vẫn ngồi bình thường.
+SEATS.push({ id: 'sofa_3', x: 14.4, z: 9.8, yaw: -Math.PI / 2, sitY: 0.48, standBack: -3.0 });
 SEATS.push({ id: 'sofa_4', x: 16.35, z: 6.6, yaw: Math.PI, sitY: 0.45, standBack: 1.5 });
 SEATS.push({ id: 'sofa_5', x: 16.35, z: 11.4, yaw: 0, sitY: 0.45, standBack: 1.5 });
 const SEAT_BY_ID = {};
@@ -250,6 +251,123 @@ function makeArtCanvas(variant) {
     g.fillStyle = '#d96f32'; g.beginPath(); g.arc(360, 110, 52, 0, Math.PI * 2); g.fill();
     g.fillStyle = '#33526e'; g.beginPath(); g.moveTo(0, 352); g.lineTo(150, 170); g.lineTo(300, 352); g.closePath(); g.fill();
     g.fillStyle = '#4d7298'; g.beginPath(); g.moveTo(170, 352); g.lineTo(330, 200); g.lineTo(512, 352); g.closePath(); g.fill();
+  } else if (variant === 3) {
+    // LOKI NẮM DÒNG THỜI GIAN (Diego chốt 08/12, treo ngay trên lư hương):
+    // phác thảo tay nháp — nét đôi lệch nhẹ + vài đường sketch thừa, tông
+    // XANH LÁ nhiều sắc độ trên nền tối sẫm, mũ sừng điểm vàng nhạt. Cố
+    // tình ÍT NÉT, rõ hình: silhouette đội mũ sừng cong, hai tay nắm chùm
+    // sợi timeline tỏa nhánh như rễ cây về hai phía. Random có seed cố
+    // định để nét nháp ổn định giữa các lần tải trang.
+    let seed = 1234567;
+    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    const jit = (v, amt) => v + (rnd() - 0.5) * amt;
+    g.fillStyle = '#0b1d13'; g.fillRect(0, 0, 512, 352);
+    const glow = g.createRadialGradient(256, 165, 20, 256, 165, 300);
+    glow.addColorStop(0, 'rgba(46,120,70,0.38)'); glow.addColorStop(1, 'rgba(46,120,70,0)');
+    g.fillStyle = glow; g.fillRect(0, 0, 512, 352);
+    // 1 nét sketch (đường thẳng hoặc cong bậc 2) vẽ 2 lượt lệch nhẹ:
+    // lượt dưới to + mờ, lượt trên mảnh + rõ — ra chất bút run tay.
+    const stroke2 = (draw, w, col, a) => {
+      for (const [lw, la, jo] of [[w * 1.8, a * 0.4, 3.2], [w, a, 1.8]]) {
+        g.strokeStyle = col; g.globalAlpha = la; g.lineWidth = lw; g.lineCap = 'round';
+        g.beginPath(); draw(jo); g.stroke();
+      }
+      g.globalAlpha = 1;
+    };
+    const sLine = (x1, y1, x2, y2, w, col, a) => stroke2((jo) => {
+      g.moveTo(jit(x1, jo), jit(y1, jo)); g.lineTo(jit(x2, jo), jit(y2, jo));
+    }, w, col, a);
+    const sCurve = (x1, y1, cx, cy, x2, y2, w, col, a) => stroke2((jo) => {
+      g.moveTo(jit(x1, jo), jit(y1, jo));
+      g.quadraticCurveTo(jit(cx, jo * 1.4), jit(cy, jo * 1.4), jit(x2, jo), jit(y2, jo));
+    }, w, col, a);
+    const GREENS = ['#2f9e57', '#57cc7a', '#8ff0ae', '#1e6b3a', '#c8ffd9'];
+    // Chùm sợi timeline: từ mỗi bàn tay tỏa quạt về mép tranh, kèm nhánh
+    // con tách ra giữa chừng như rễ/cành. Vẽ TRƯỚC nhân vật để sợi nằm
+    // sau lưng, chỉ "nắm" tại điểm bàn tay.
+    const strandFan = (hx, hy, dir) => {
+      const ends = [[8, 42], [2, 104], [6, 168], [2, 232], [10, 296], [26, 338]];
+      ends.forEach(([ex, ey], i) => {
+        const X = dir < 0 ? 512 - ex : ex;
+        const col = GREENS[i % GREENS.length];
+        sCurve(hx, hy, hx + dir * 90, hy + (ey - hy) * 0.25 + jit(0, 26), X, ey, 2.4, col, 0.85);
+        // 1-2 nhánh con tách khỏi sợi chính
+        const bx = hx + dir * (70 + rnd() * 90), by = hy + (ey - hy) * (0.35 + rnd() * 0.3);
+        sCurve(bx, by, bx + dir * 46, by + jit(0, 30) - 12, bx + dir * (86 + rnd() * 40), by + jit(0, 44) - 22, 1.5, col, 0.6);
+      });
+    };
+    strandFan(74, 224, -1);
+    strandFan(438, 224, 1);
+    // Hai sợi vòng cung lớn bay qua đỉnh đầu nối hai phía (nhánh timeline
+    // vắt ngang trời) — nét mảnh, mờ hơn sợi chính.
+    sCurve(74, 224, 150, 6, 438, 224, 1.6, '#57cc7a', 0.45);
+    sCurve(74, 224, 256, 44, 438, 224, 1.4, '#2f9e57', 0.4);
+    // Vòng hào quang phác sau đầu (vài nét arc đứt quãng kiểu nháp)
+    for (let i = 0; i < 3; i++) {
+      g.strokeStyle = '#57cc7a'; g.globalAlpha = 0.16; g.lineWidth = 2;
+      g.beginPath();
+      g.arc(jit(256, 3), jit(112, 3), 52 + i * 5, rnd() * 2, 3.6 + rnd() * 2);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+    // Thân nhân vật: khối tối phủ lên sợi phía sau, rồi mới viền nét sáng.
+    g.fillStyle = 'rgba(5,13,9,0.92)';
+    g.beginPath();
+    g.ellipse(256, 116, 27, 31, 0, 0, Math.PI * 2); g.fill();
+    g.beginPath();
+    g.moveTo(230, 140); g.lineTo(282, 140); g.lineTo(326, 184); g.lineTo(344, 352);
+    g.lineTo(168, 352); g.lineTo(186, 184); g.closePath(); g.fill();
+    // Tay áo xòe ra tới bàn tay
+    g.beginPath();
+    g.moveTo(196, 182); g.lineTo(238, 168); g.lineTo(96, 214); g.lineTo(72, 238); g.closePath(); g.fill();
+    g.beginPath();
+    g.moveTo(316, 182); g.lineTo(274, 168); g.lineTo(416, 214); g.lineTo(440, 238); g.closePath(); g.fill();
+    const PALE = '#b9ffce', GOLD = '#d9b45c';
+    // Viền áo choàng + cổ áo chữ V + vài nếp gấp dọc
+    sLine(186, 184, 168, 352, 2.2, PALE, 0.8);
+    sLine(326, 184, 344, 352, 2.2, PALE, 0.8);
+    sLine(232, 142, 256, 196, 2, PALE, 0.75);
+    sLine(280, 142, 256, 196, 2, PALE, 0.75);
+    sLine(238, 220, 234, 340, 1.4, '#57cc7a', 0.5);
+    sLine(274, 220, 280, 340, 1.4, '#57cc7a', 0.5);
+    // Tay: 2 nét mép tay áo từ vai ra bàn tay
+    sCurve(200, 184, 140, 196, 78, 220, 2, PALE, 0.8);
+    sCurve(312, 184, 372, 196, 434, 220, 2, PALE, 0.8);
+    // Bàn tay: vòng scribble nhỏ tại điểm nắm sợi
+    for (const hx of [74, 438]) {
+      for (let i = 0; i < 3; i++) {
+        g.strokeStyle = PALE; g.globalAlpha = 0.75; g.lineWidth = 1.8;
+        g.beginPath(); g.arc(jit(hx, 2.5), jit(224, 2.5), 6 + i * 2.2, rnd() * 3, 4 + rnd() * 2.2); g.stroke();
+      }
+    }
+    g.globalAlpha = 1;
+    // Đầu: vòng đầu phác bằng đa tuyến cho chất nháp (không dùng arc trơn)
+    const headPts = [];
+    for (let a = 0; a <= Math.PI * 2 + 0.01; a += Math.PI / 9) {
+      headPts.push([256 + Math.cos(a) * 26, 116 + Math.sin(a) * 30]);
+    }
+    for (let i = 0; i < headPts.length - 1; i++) {
+      sLine(headPts[i][0], headPts[i][1], headPts[i + 1][0], headPts[i + 1][1], 2, PALE, 0.85);
+    }
+    // Mũ: vành ngang + 2 SỪNG CONG dài — nét vàng nhạt, điểm nhấn của tranh
+    sCurve(228, 104, 256, 92, 284, 104, 2.6, GOLD, 0.95);
+    sCurve(238, 98, 198, 34, 164, 16, 3.4, GOLD, 0.95);   // sừng trái vươn lên-ngoài
+    sCurve(274, 98, 314, 34, 348, 16, 3.4, GOLD, 0.95);   // sừng phải
+    sCurve(240, 104, 210, 52, 182, 34, 1.6, GOLD, 0.55);  // nét nháp thừa song song
+    sCurve(272, 104, 302, 52, 330, 34, 1.6, GOLD, 0.55);
+    // Viên đá nhỏ giữa mũ + mặt tối giản: 2 mắt xếch + miệng cười mỉm
+    g.fillStyle = GOLD; g.globalAlpha = 0.9;
+    g.beginPath(); g.moveTo(256, 88); g.lineTo(262, 97); g.lineTo(256, 106); g.lineTo(250, 97); g.closePath(); g.fill();
+    g.globalAlpha = 1;
+    sLine(240, 120, 251, 122.5, 2.2, PALE, 0.9);
+    sLine(261, 122.5, 272, 120, 2.2, PALE, 0.9);
+    sCurve(246, 136, 256, 141, 267, 135, 1.8, PALE, 0.85);
+    // Vài chấm sao bụi + gạch nháp ở góc cho đủ chất bản phác
+    g.fillStyle = '#8ff0ae';
+    for (let i = 0; i < 26; i++) { g.globalAlpha = 0.25 + rnd() * 0.5; g.fillRect(rnd() * 512, rnd() * 352, 2, 2); }
+    g.globalAlpha = 1;
+    sLine(18, 330, 58, 330, 1.3, '#57cc7a', 0.4);
+    sLine(18, 338, 44, 338, 1.3, '#57cc7a', 0.35);
   } else if (variant === 1) {
     g.fillStyle = '#22314f'; g.fillRect(0, 0, 512, 352);
     const cols = ['#f2b33d', '#d96f32', '#e8e4da', '#8a6844', '#b08d5f'];
@@ -778,7 +896,7 @@ box(STAGE.x * 2, STAGE.h, STAGE.zMax - STAGE.zMin, gradMat(COL.walnutTop, COL.wa
     grp.add(p);
     scene.add(grp);
   };
-  addPainting(0, 5.1, 17.9, Math.PI, 0);
+  addPainting(0, 5.1, 17.9, Math.PI, 3); // bức ngay trên lư hương: Loki nắm dòng thời gian
   addPainting(-19.42, 5.0, -1.2, Math.PI / 2, 1, 2.7);
   addPainting(-19.42, 5.0, 16.3, Math.PI / 2, 2, 2.7);
   addPainting(19.42, 5.0, -1.2, -Math.PI / 2, 2, 2.7);
@@ -1416,24 +1534,24 @@ function applyLay(av, key, nowMs) {
 }
 
 /* ============ Nhân viên TRỢ CẤP XÃ HỘI (tĩnh, vest đen, ngồi sofa lounge) ============ */
-// NGỒI chễm chệ trên sofa lounge CÓ SẴN phía tây của khu lounge nam-đông
-// (sofa dài tại 14.35, 9 — dựng trong khối lounge ở trên, KHÔNG dựng sofa
-// riêng): NPC chiếm chỗ đầu nam (14.4, 9.8 — chỗ sofa_3 cũ, đầu gần kệ
-// sách hơn), quay mặt +x về phía bàn dài như người ngồi sofa_2 ở đầu bắc.
+// NGỒI chễm chệ trên sofa lounge CÓ SẴN phía ĐÔNG của khu lounge nam-đông
+// — chiếc TỰA VÀO TƯỜNG đông (addSofa(18.35, 9, π/2): lưng áp tường, mặt
+// hướng −x về phía bàn dài): NPC chiếm chỗ đầu nam (18.3, 9.8 — chỗ
+// sofa_1 cũ), quay mặt −x về phía bàn dài như người ngồi sofa_0 ở đầu bắc.
 // Vị trí PHẢI khớp WELFARE trong server/layout.js (server kiểm khoảng
 // cách khi panel xin dữ liệu). NPC này KHÔNG chat — bấm E chỉ mở panel
 // trợ cấp. KHÔNG có bảng hiệu (Diego chốt bỏ hẳn 08/12; nhận diện bằng
 // nhãn tên nổi + vest đen). Lịch sử: bàn quầy x=5.2 -> sofa dựng tạm
-// trước kệ sách -> sofa lounge có sẵn.
-const WELFARE_POS = { x: 14.4, z: 9.8 };
+// trước kệ sách -> sofa lounge tây -> sofa lounge ĐÔNG tựa tường.
+const WELFARE_POS = { x: 18.3, z: 9.8 };
 const WELFARE_SIT_Y = 0.48; // = sitY của ghế sofa lounge trong SEATS
 const welfareAv = makeAvatar({ name: 'Trợ cấp xã hội', npc: true, suit: true });
 welfareAv.group.position.set(WELFARE_POS.x, WELFARE_SIT_Y, WELFARE_POS.z);
 // Thứ tự xoay YXZ: yaw áp trước, độ ngả lưng (rotation.x đặt mỗi khung
 // hình trong vòng lặp chính) mới nghiêng theo TRỤC LOCAL của avatar —
-// ngả đúng ra sau lưng dù đang quay mặt +x.
+// ngả đúng ra sau lưng (về phía tường đông) dù đang quay mặt −x.
 welfareAv.group.rotation.order = 'YXZ';
-welfareAv.group.rotation.y = -Math.PI / 2; // như ghế sofa_2/sofa_3: mặt +x về phía bàn
+welfareAv.group.rotation.y = Math.PI / 2; // như ghế sofa_0/sofa_1: mặt −x về phía bàn
 welfareAv.blob.position.y = 0.02 - WELFARE_SIT_Y; // bóng tiếp đất giữ ở mặt sàn
 
 /* ============ Toast thông báo ngắn ============ */
@@ -1476,6 +1594,9 @@ function showLogin(msg) {
   npcPanelOpen = false;
   welfareOverlay.style.display = 'none';
   welfareOpen = false;
+  proOpenBtn.style.display = 'none';
+  activeLayer = null;
+  refreshLayerChrome();
   myMaySession = false;
   mayAwaySent = false;
   statusEl.textContent = '🔒 Chưa đăng nhập';
@@ -1582,10 +1703,13 @@ async function connect() {
     if (selfP) { myName = selfP.name || myName; myRole = selfP.role || myRole; }
     statusEl.textContent = '🟢 Đã kết nối — ' + myName + (myRole === 'admin' ? ' (admin)' : '');
     hideLogin();
-    logoutBtn.textContent = '🚪 Đăng xuất · ' + myName;
-    logoutBtn.style.display = 'block';
+    document.getElementById('logout-label').textContent = 'Đăng xuất · ' + myName;
+    logoutBtn.style.display = 'inline-flex';
     feedbackBtn.style.display = 'block';
     chatOpenBtn.style.display = 'flex';
+    // Panel Pro theo mặc định của thiết bị (desktop mở, điện thoại đóng +
+    // hiện nút nổi) — lúc vào sảnh chưa tính là "lớp đang mở".
+    setProOpen(proOpen, false);
     if (!me) {
       me = { av: makeAvatar({ name: myName, nameColor: myRole === 'admin' ? '#ff3b30' : undefined, playerTag: true }) };
       me.av.group.position.set(state.pos.x, state.pos.y, state.pos.z);
@@ -1704,19 +1828,26 @@ function nearestSeat() {
 
 /* ============ Tương tác phím E thống nhất ============ */
 // Mọi tương tác dùng chung 1 phím E + 1 nút bấm trên màn hình: hệ thống chọn
-// tương tác GẦN NHẤT trong bán kính ~2.2m và đổi nhãn gợi ý theo ngữ cảnh.
+// tương tác GẦN NHẤT trong bán kính của từng điểm (mặc định 2.6m, riêng lư
+// hương 5.1m — xem INTERACTABLES) và đổi nhãn gợi ý theo ngữ cảnh.
 // Điểm tương tác: kệ sách (14.6, ~17 — mặt trước kệ ở z≈17.6, tường nam) và
 // kho dụng cụ (-17.55, -13.8 — khớp CLOSET trong server/layout.js).
-// ƯU TIÊN: kệ/kho dùng bán kính lớn hơn (2.6m) và THẮNG ghế khi người chơi
-// đứng trong bán kính của chúng — trừ khi ghế gần hơn hẳn (< 0.9m). Trước đây
-// cả hai dùng chung bán kính 2.2 và so khoảng cách thuần túy nên ghế sofa
-// lounge gần kệ cứ tranh mất phím E, đứng trước kệ mà E không mở được kệ.
+// ƯU TIÊN: điểm tương tác THẮNG ghế khi người chơi đứng trong bán kính của
+// chúng — trừ khi ghế gần hơn hẳn (< 0.9m). Trước đây các điểm dùng chung
+// một bán kính và so khoảng cách thuần túy nên ghế sofa lounge gần kệ cứ
+// tranh mất phím E, đứng trước kệ mà E không mở được kệ.
 const PROP_RADIUS = 2.6;
+// Riêng lư hương dùng bán kính 5.1m (Diego chốt tăng +50% từ 3.4m phía
+// server, 08/12; số này phải khớp giới hạn khoảng cách trong
+// 'incense:offer' ở server/hallRoom.js). Việc chọn vẫn theo NGUYÊN TẮC
+// GẦN NHẤT trong số các điểm ĐÃ LỌT bán kính của chính chúng: đứng gần
+// kệ/kho/Mây/trợ cấp hơn thì các điểm đó thắng, vòng 5.1m của lư không
+// cướp phím E.
 const INTERACTABLES = [
   { type: 'shelf', x: 14.6, z: 16.9, label: '📚 E · Xem kệ sách' },
   { type: 'closet', x: -17.55, z: -13.8, label: '🧰 E · Kho dụng cụ' },
   { type: 'may', x: MAY_POS.x, z: MAY_POS.z, label: '💬 E · Nói chuyện với Mây' },
-  { type: 'incense', x: INCENSE_POS.x, z: INCENSE_POS.z, label: '🪔 E · Dâng hương' },
+  { type: 'incense', x: INCENSE_POS.x, z: INCENSE_POS.z, label: '🪔 E · Dâng hương', radius: 5.1 },
   { type: 'welfare', x: WELFARE_POS.x, z: WELFARE_POS.z, label: '🤝 E · Trợ cấp xã hội' },
 ];
 function nearestInteractable() {
@@ -1726,11 +1857,11 @@ function nearestInteractable() {
   let prop = null, propD = Infinity;
   for (const it of INTERACTABLES) {
     const d = Math.hypot(it.x - state.pos.x, it.z - state.pos.z);
-    if (d < propD) { propD = d; prop = it; }
+    if (d <= (it.radius || PROP_RADIUS) && d < propD) { propD = d; prop = it; }
   }
-  if (prop && propD <= PROP_RADIUS && seatD >= 0.9) return prop;
+  if (prop && seatD >= 0.9) return prop;
   if (seat) return { type: 'seat', seat, label: '🪑 E · Ngồi' };
-  if (prop && propD <= PROP_RADIUS) return prop;
+  if (prop) return prop;
   return null;
 }
 
@@ -1816,6 +1947,7 @@ function renderBookFan() {
   });
 }
 function openShelf() {
+  openLayer('shelf'); // quy tắc một lớp: đóng mọi lớp khác trước
   shelfOpen = true;
   closeReader(true);
   renderBookFan();
@@ -1829,6 +1961,7 @@ function closeShelf() {
   closeReader(true);
   shelfOverlay.style.display = 'none';
   joyEl.style.zIndex = '';
+  layerClosed('shelf');
 }
 
 /* ---- Trình đọc sách: cuốn sách mở 2 trang trong cùng overlay kệ ----
@@ -1972,12 +2105,43 @@ addEventListener('keydown', (e) => {
   else if (k === 's' || k === 'arrowdown') stepBook(-1);
   else if (k === 'enter' || k === 'e') { input.interact = false; openReader(selBook); }
 });
-function openCloset() { closetOpen = true; closetOverlay.style.display = 'flex'; }
-function closeCloset() { closetOpen = false; closetOverlay.style.display = 'none'; }
+function openCloset() { openLayer('closet'); closetOpen = true; closetOverlay.style.display = 'flex'; }
+function closeCloset() { closetOpen = false; closetOverlay.style.display = 'none'; layerClosed('closet'); }
 document.getElementById('shelf-close').addEventListener('click', closeShelf);
 document.getElementById('closet-close').addEventListener('click', closeCloset);
 shelfOverlay.addEventListener('click', (e) => { if (e.target === shelfOverlay) closeShelf(); });
 closetOverlay.addEventListener('click', (e) => { if (e.target === closetOverlay) closeCloset(); });
+
+/* ============ Quản lý LỚP chức năng: một thời điểm chỉ MỘT lớp mở ============ */
+// Mở bất kỳ lớp nào (kệ sách / kho đồ / panel trợ cấp / Panel Pro / chat
+// sảnh / chat Mây / form báo lỗi) thì các lớp còn lại TỰ ĐÓNG: openLayer
+// đóng hết các lớp khác trước khi ghi nhận lớp mới. Lớp đang mở nằm ở
+// activeLayer; body mang class 'layer-open' để CSS làm mờ + khóa chạm
+// các nút nổi thường trực (Chat, Báo lỗi, Pro) tránh bấm nhầm xuyên lớp.
+// Mọi hàm open*/close* hiện có đều đã nối qua 2 hàm này.
+let activeLayer = null;
+function refreshLayerChrome() {
+  document.body.classList.toggle('layer-open', !!activeLayer);
+}
+function layerClosed(name) {
+  if (activeLayer === name) { activeLayer = null; refreshLayerChrome(); }
+}
+function closeLayers(except) {
+  if (except !== 'shelf' && shelfOpen) closeShelf();
+  if (except !== 'closet' && closetOpen) closeCloset();
+  if (except !== 'welfare' && welfareOpen) closeWelfare();
+  if (except !== 'feedback' && feedbackOpen) closeFeedback();
+  if (except !== 'chat' && chatOpen) setChatOpen(false);
+  if (except !== 'npc' && npcPanelOpen) closeNpcPanel();
+  if (except !== 'pro' && proOpen) setProOpen(false);
+  if (activeLayer && activeLayer !== except) activeLayer = null;
+  refreshLayerChrome();
+}
+function openLayer(name) {
+  closeLayers(name);
+  activeLayer = name;
+  refreshLayerChrome();
+}
 
 /* ============ Panel trade (giữ nguyên của bản multiplayer) ============ */
 const tpMsg = document.getElementById('tp-msg');
@@ -1986,6 +2150,34 @@ proToggle.addEventListener('change', () => { if (room) room.send('setPro', { pro
 document.getElementById('tp-buy').addEventListener('click', () => sendOrder('BUY'));
 document.getElementById('tp-sell').addEventListener('click', () => sendOrder('SELL'));
 document.getElementById('tp-reset').addEventListener('click', () => { if (room) room.send('resetPaper', {}); });
+
+/* ---- Panel Pro: đóng/mở bằng nút nổi "📈 Pro" + nút ✕ trong panel ----
+   Mặc định: desktop MỞ như trước; điện thoại (<=700px) ĐÓNG — chỉ hiện
+   nút nổi, mở ra là một thẻ gọn có ✕ để đóng. Panel cũng là một "lớp"
+   trong quy tắc một-overlay ở trên. */
+const tradePanel = document.getElementById('trade-panel');
+const proOpenBtn = document.getElementById('pro-open-btn');
+const accountBar = document.getElementById('account-bar');
+let proOpen = !(window.matchMedia && window.matchMedia('(max-width: 700px)').matches);
+function setProOpen(open, register = true) {
+  proOpen = open;
+  tradePanel.style.display = open ? 'block' : 'none';
+  proOpenBtn.style.display = !open && room ? 'block' : 'none';
+  if (open) {
+    accountBar.classList.remove('open'); // thu lại hàng tài khoản cho thoáng màn hình
+    if (register) openLayer('pro');
+  } else {
+    layerClosed('pro');
+  }
+}
+proOpenBtn.addEventListener('click', () => setProOpen(true));
+document.getElementById('tp-close').addEventListener('click', () => setProOpen(false));
+if (!proOpen) tradePanel.style.display = 'none'; // điện thoại: đóng sẵn ngay từ đầu
+
+/* ---- Hàng tài khoản thu gọn (điện thoại): chạm dòng tóm tắt xổ/thu chi tiết ---- */
+document.getElementById('acc-summary').addEventListener('click', () => {
+  accountBar.classList.toggle('open');
+});
 function sendOrder(side) {
   if (!room) return;
   if (room.state && room.state.tradingEnabled !== true) { tpMsg.textContent = 'Giao dịch đang tạm tắt'; return; }
@@ -2023,6 +2215,7 @@ function renderChatEmpty() {
   chatList.appendChild(p);
 }
 function setChatOpen(open) {
+  if (open) openLayer('chat'); else layerClosed('chat');
   chatOpen = open;
   chatPanel.style.display = open ? 'flex' : 'none';
   chatOpenBtn.style.display = open || !room ? 'none' : 'flex';
@@ -2119,6 +2312,7 @@ function setNpcWaiting(waiting) {
   npcStatus.textContent = waiting ? 'đang trả lời...' : (myMaySession ? '' : 'Đã kết thúc phiên');
 }
 function openNpcPanel(history) {
+  openLayer('npc'); // đóng các lớp khác (gồm chat sảnh) trước
   npcPanelOpen = true;
   npcList.innerHTML = '';
   for (const m of history || []) addNpcMessage(m.from, m.text, m.ts);
@@ -2131,6 +2325,7 @@ function openNpcPanel(history) {
 function closeNpcPanel() {
   if (!npcPanelOpen) return;
   npcPanelOpen = false;
+  layerClosed('npc');
   npcPanel.style.display = 'none';
   if ('ontouchstart' in window) joyEl.style.display = 'block';
   if (myMaySession && !mayAwaySent && room) {
@@ -2179,12 +2374,19 @@ const feedbackOverlay = document.getElementById('feedback-overlay');
 const feedbackText = document.getElementById('feedback-text');
 const feedbackMsg = document.getElementById('feedback-msg');
 const feedbackSend = document.getElementById('feedback-send');
+let feedbackOpen = false;
 function openFeedback() {
+  openLayer('feedback');
+  feedbackOpen = true;
   feedbackMsg.textContent = '';
   feedbackMsg.className = '';
   feedbackOverlay.style.display = 'flex';
 }
-function closeFeedback() { feedbackOverlay.style.display = 'none'; }
+function closeFeedback() {
+  feedbackOpen = false;
+  feedbackOverlay.style.display = 'none';
+  layerClosed('feedback');
+}
 feedbackBtn.addEventListener('click', openFeedback);
 document.getElementById('feedback-close').addEventListener('click', closeFeedback);
 feedbackOverlay.addEventListener('click', (e) => { if (e.target === feedbackOverlay) closeFeedback(); });
@@ -2309,12 +2511,13 @@ const welfareOverlay = document.getElementById('welfare-overlay');
 const welfareBody = document.getElementById('welfare-body');
 let welfareOpen = false;
 function openWelfare() {
+  openLayer('welfare');
   welfareOpen = true;
   welfareBody.innerHTML = '<p class="wf-empty">Đang tải…</p>';
   welfareOverlay.style.display = 'flex';
   if (room) room.send('welfare:get', {});
 }
-function closeWelfare() { welfareOpen = false; welfareOverlay.style.display = 'none'; }
+function closeWelfare() { welfareOpen = false; welfareOverlay.style.display = 'none'; layerClosed('welfare'); }
 document.getElementById('welfare-close').addEventListener('click', closeWelfare);
 welfareOverlay.addEventListener('click', (e) => { if (e.target === welfareOverlay) closeWelfare(); });
 
@@ -2434,6 +2637,10 @@ setInterval(() => {
   bal.textContent = money(st.balance); eq.textContent = money(st.equity);
   const open = st.equity - st.balance;
   pn.textContent = money(open); pn.className = open >= 0 ? 'up' : 'down';
+  // Dòng tóm tắt thu gọn (điện thoại) đi cùng số liệu chi tiết
+  const sumBal = document.getElementById('acc-sum-balance'), sumPn = document.getElementById('acc-sum-pnl');
+  sumBal.textContent = money(st.balance);
+  sumPn.textContent = money(open); sumPn.className = open >= 0 ? 'up' : 'down';
   // Giao dịch tạm tắt (server báo qua state.tradingEnabled): khóa nút
   // BUY/SELL + nút đóng vị thế, hiện dòng thông báo. Reset TK vẫn dùng được.
   // LƯU Ý: schema bỏ qua field boolean=false khi đồng bộ nên phải hiểu
@@ -2625,7 +2832,7 @@ function loop(now) {
   // người chơi ngồi ghế) + ngả lưng nhẹ ra sau cho chễm chệ — poseNpc reset
   // group.rotation.x mỗi lần gọi nên độ ngả phải đặt SAU poseNpc. Group
   // của NPC dùng thứ tự xoay YXZ nên rotation.x DƯƠNG = ngả ra sau theo
-  // trục local (về phía lưng sofa), đúng dù avatar quay mặt +x.
+  // trục local (về phía lưng sofa/tường đông), đúng dù avatar quay mặt −x.
   poseNpc(mayAv, 'idle', t, false);
   poseNpc(welfareAv, 'rest', t, false);
   welfareAv.group.rotation.x = 0.09;

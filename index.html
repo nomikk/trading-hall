@@ -2,7 +2,7 @@
 <html lang="vi">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>Hội trường Trading 3D — Multiplayer</title>
 <link rel="stylesheet" href="style.css">
 <script>
@@ -22,22 +22,31 @@ setTimeout(function () {
 <div id="app">
   <canvas id="scene"></canvas>
 
-  <div id="hud-top">
-    <div id="hall-title">🏛️ Hội trường Trading 3D</div>
-    <div id="conn-status">Đang kết nối…</div>
-    <div id="player-count"></div>
-  </div>
+  <!-- Cụm HUD trên cùng: MỘT cột xếp dọc (hàng sảnh -> hàng tài khoản) để
+       hai hàng không bao giờ đè nhau trên màn hình hẹp. -->
+  <div id="hud">
+    <div id="hud-top">
+      <div id="hall-title">🏛️ Hội trường Trading 3D</div>
+      <div id="conn-status">Đang kết nối…</div>
+      <div id="player-count"></div>
+      <button id="logout-btn" style="display:none">🚪<span id="logout-label">Đăng xuất</span></button>
+    </div>
 
-  <div id="account-bar">
-    <span>Số dư <b id="acc-balance">—</b></span>
-    <span>Equity <b id="acc-equity">—</b></span>
-    <span class="pnl-open">PnL mở <b id="acc-pnl">—</b></span>
+    <div id="account-bar">
+      <button id="acc-summary" type="button" aria-label="Xem chi tiết tài khoản">🏦 <b id="acc-sum-balance">—</b><span class="acc-sep">·</span><span>PnL</span> <b id="acc-sum-pnl">—</b><span id="acc-caret">▾</span></button>
+      <div id="acc-details">
+        <span>Số dư <b id="acc-balance">—</b></span>
+        <span>Equity <b id="acc-equity">—</b></span>
+        <span class="pnl-open">PnL mở <b id="acc-pnl">—</b></span>
+      </div>
+    </div>
   </div>
 
   <div id="trade-panel">
     <div class="tp-head">
       <span>📈 Panel Pro (paper)</span>
       <label class="pro-toggle"><input type="checkbox" id="pro-toggle"> Pro mode</label>
+      <button id="tp-close" type="button" aria-label="Đóng Panel Pro">✕</button>
     </div>
     <div class="tp-row">
       <select id="tp-symbol">
@@ -57,12 +66,12 @@ setTimeout(function () {
     <div id="tp-msg"></div>
     <div id="positions"></div>
   </div>
+  <button id="pro-open-btn" style="display:none">📈 Pro</button>
 
   <div id="letterbox"><div class="lb-bar lb-top"></div><div class="lb-bar lb-bottom"></div></div>
   <div id="toast" style="display:none"></div>
 
   <button id="sit-btn" style="display:none">🪑 Ngồi</button>
-  <button id="logout-btn" style="display:none">🚪 Đăng xuất</button>
   <button id="feedback-btn" style="display:none">✉️ Báo lỗi</button>
 
   <div id="feedback-overlay" class="overlay" style="display:none">
