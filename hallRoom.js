@@ -149,6 +149,7 @@ class HallRoom extends Room {
       paper: paperLedger,
       priceOf: (symbol) => this.feed.price[symbol] || 0,
       onClosed: (result) => this.onEngineClosed(result),
+      onFilled: (trade) => this.onEngineFilled(trade),
     });
     this.tradeEngine.restore().then(async (trades) => {
       for (const t of trades) {
@@ -253,6 +254,45 @@ class HallRoom extends Room {
         await this.sendPaperState(client);
       } catch (e) {
         client.send('tradeError', { msg: e.message || 'Đặt lệnh thất bại' });
+      }
+    });
+
+    // Đặt lệnh chờ Limit (GTC): chỉ tài khoản DB như lệnh market. Giá kích
+    // hoạt + SL/TP (đã quy đổi về giá theo giá kích hoạt) do client gửi;
+    // engine kiểm tra lại phía Limit và phía SL/TP ở server.
+    this.onMessage('placeLimit', async (client, data) => {
+      const acc = this.sessionAcc.get(client.sessionId);
+      if (!acc || !acc.isDb) return client.send('tradeError', { msg: TRADE_OFF_MSG });
+      if (!data || !['BUY', 'SELL'].includes(data.side)) {
+        return client.send('tradeError', { msg: 'Lệnh không hợp lệ' });
+      }
+      try {
+        await this.tradeEngine.placeLimit(acc.accountId, {
+          symbol: data.symbol || 'XAUUSD',
+          side: data.side,
+          lots: data.lots,
+          triggerPrice: data.triggerPrice,
+          sl: data.sl, tp: data.tp,
+        });
+        await this.sendPaperState(client);
+      } catch (e) {
+        client.send('tradeError', { msg: e.message || 'Đặt lệnh chờ thất bại' });
+      }
+    });
+
+    // Hủy lệnh chờ: engine kiểm tra đúng chủ sở hữu mới cho hủy.
+    this.onMessage('cancelLimit', async (client, data) => {
+      const acc = this.sessionAcc.get(client.sessionId);
+      if (!acc || !acc.isDb) return client.send('tradeError', { msg: TRADE_OFF_MSG });
+      const rawId = data && data.id;
+      const tradeId = typeof rawId === 'string' && rawId.startsWith('db')
+        ? Number(rawId.slice(2)) : Number(rawId);
+      if (!tradeId) return client.send('tradeError', { msg: 'Không thấy lệnh chờ cần hủy' });
+      try {
+        await this.tradeEngine.cancelLimit(acc.accountId, tradeId);
+        await this.sendPaperState(client);
+      } catch (e) {
+        client.send('tradeError', { msg: e.message || 'Hủy lệnh chờ thất bại' });
       }
     });
 
@@ -515,8 +555,20 @@ class HallRoom extends Room {
     }
   }
 
+  // Engine vừa khớp 1 lệnh chờ Limit: vị thế mới vào state dùng chung +
+  // đẩy trạng thái paper mới về client của chủ lệnh (nếu đang online).
+  onEngineFilled(trade) {
+    if (!trade) return;
+    const sessionId = this.accountSessions.get(trade.account_id);
+    const client = sessionId
+      ? this.clients.find((c) => c.sessionId === sessionId) : null;
+    const p = client ? this.state.players.get(client.sessionId) : null;
+    this.addStatePos(trade, p ? p.name : undefined);
+    if (client) this.sendPaperState(client).catch(() => {});
+  }
+
   // Gửi riêng cho chủ tài khoản DB: sổ paper (số dư/PnL/đang thả nổi) +
-  // danh sách vị thế của chính họ kèm PnL trực tiếp.
+  // danh sách vị thế của chính họ kèm PnL trực tiếp + lệnh đang chờ.
   async sendPaperState(client) {
     const acc = this.sessionAcc.get(client.sessionId);
     if (!acc || !acc.isDb) return;
@@ -533,6 +585,11 @@ class HallRoom extends Room {
       floating: this.tradeEngine.floatingOf(acc.accountId),
     });
     client.send('trade:positions', { positions });
+    const pending = this.tradeEngine.pendingOf(acc.accountId).map((t) => ({
+      id: t.id, symbol: t.symbol, side: t.side, lots: t.lot,
+      trigger: t.entry_price, sl: t.sl, tp: t.tp,
+    }));
+    client.send('trade:pending', { pending });
   }
 
   // Đồng bộ PnL cá nhân (sổ DB) lên state người chơi cho tài khoản DB.

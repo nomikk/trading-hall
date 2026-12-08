@@ -30,10 +30,16 @@
 //     Diego duyệt; xác suất ô hiếm tại 3 mốc PnL; server cấp bảng chọn,
 //     giả mạo câu hiếm bị denied 'prayer' không tốn cooldown; chọn câu
 //     thường -> incense:event mang đúng lời khấn (bong bóng phía client).
-// 18) Camera khấn fit-to-frame (Mục 2) + Quick Navigator (Mục 4): toán
+// 18) Camera khấn fit-to-frame (Mục 2) + dữ liệu zone dùng chung: toán
 //     camera (dist tăng theo separation, kẹp min/max, tâm = trung điểm);
 //     8 zone đầy đủ + khớp layout/module dùng chung; nhận diện cảm ứng;
 //     teleport qua 'move' đồng bộ vị trí cho client khác.
+// 19) Vòng phản hồi iPhone 08/12/2026: Quick Navigator ĐÃ GỠ khỏi client
+//     (không còn nav-bar/navGo/body.touch), joystick cảm ứng có mặt lại;
+//     lệnh chờ LIMIT (engine unit bằng feed giả + room server6 giá thật:
+//     đúng/sai phía, quy đổi PnL từ giá kích hoạt, khớp đúng giá, hủy đúng
+//     chủ, khôi phục sau restart, khách bị từ chối); CSS chặn bôi chọn
+//     toàn UI trừ input/textarea.
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -568,6 +574,11 @@ async function main() {
       !!errSeen && errSeen.msg === 'Giao dịch đang tạm tắt', errSeen ? `msg=${errSeen.msg}` : 'không có tradeError');
     check('Quyền trade: lệnh của khách bị từ chối KHÔNG tạo vị thế nào',
       roomB.state.positions.length === 0, `positions=${roomB.state.positions.length}`);
+    tradeErrA = null;
+    roomA.send('placeLimit', { symbol: 'XAUUSD', side: 'BUY', lots: 0.10, triggerPrice: 1000 });
+    const errLimSeen = await waitFor(() => tradeErrA, 8000, 'A nhận tradeError cho placeLimit').catch(() => null);
+    check('Quyền trade: Khách vãng lai đặt lệnh chờ Limit -> cũng bị từ chối "Giao dịch đang tạm tắt"',
+      !!errLimSeen && errLimSeen.msg === 'Giao dịch đang tạm tắt', errLimSeen ? `msg=${errLimSeen.msg}` : 'không có tradeError');
     check('Server 1 (env TRADING_ENABLED=1): state.tradingEnabled = true (gương env, không còn là quyền)',
       roomB.state.tradingEnabled === true, `tradingEnabled=${roomB.state.tradingEnabled}`);
 
@@ -719,19 +730,19 @@ async function main() {
       `mid=(${camA.midX},${camA.midZ}) cam=(${camA.camX.toFixed(1)},${camA.camZ.toFixed(1)})`);
     // Navigator: dữ liệu 8 zone đầy đủ + khớp giữa layout server và module.
     const layout2 = require('../server/layout');
-    check('Navigator: 8 zone, mỗi zone đủ điểm đứng + điểm nhìn + hành động',
+    check('Dữ liệu zone dùng chung (giữ phía server): 8 zone, mỗi zone đủ điểm đứng + điểm nhìn + hành động',
       PM2.NAV_ZONES.length === 8 && PM2.NAV_ZONES.every((z) => z.id && z.icon && z.label
         && typeof z.x === 'number' && typeof z.z === 'number'
         && typeof z.lookX === 'number' && typeof z.lookZ === 'number' && z.action
         && (z.action !== 'seat' || !!z.seatId)),
       PM2.NAV_ZONES.map((z) => z.id).join(','));
-    check('Navigator: bảng zone ở layout server khớp module dùng chung',
+    check('Dữ liệu zone: bảng zone ở layout server khớp module dùng chung',
       JSON.stringify(layout2.NAV_ZONES) === JSON.stringify(PM2.NAV_ZONES));
-    check('Navigator: điểm đứng các zone chức năng nằm trong bán kính tương tác của server',
+    check('Dữ liệu zone: điểm đứng các zone chức năng nằm trong bán kính tương tác của server',
       Math.hypot(PM2.NAV_ZONES.find((z) => z.id === 'incense').x - 0, PM2.NAV_ZONES.find((z) => z.id === 'incense').z - 16.6) <= 5.1
         && Math.hypot(PM2.NAV_ZONES.find((z) => z.id === 'welfare').x - 18.3, PM2.NAV_ZONES.find((z) => z.id === 'welfare').z - 9.8) <= 3.6
         && Math.hypot(PM2.NAV_ZONES.find((z) => z.id === 'may').x - (-17.55), PM2.NAV_ZONES.find((z) => z.id === 'may').z - 10.4) <= 3.4);
-    check('Navigator: nhận diện cảm ứng (ontouchstart / maxTouchPoints)',
+    check('Dữ liệu zone: hàm nhận diện cảm ứng thuần (ontouchstart / maxTouchPoints)',
       PM2.isTouchDevice({}, { maxTouchPoints: 0 }) === false
         && PM2.isTouchDevice({ ontouchstart: null }, {}) === true
         && PM2.isTouchDevice({}, { maxTouchPoints: 2 }) === true
@@ -739,11 +750,25 @@ async function main() {
     const fs = require('fs');
     const clientHtml2 = fs.readFileSync(path.join(__dirname, '..', 'client', 'index.html'), 'utf8');
     const clientMain2 = fs.readFileSync(path.join(__dirname, '..', 'client', 'main.js'), 'utf8');
-    check('Client: index.html có bảng chọn khấn + thanh navigator + nạp prayerMath.js',
-      clientHtml2.includes('prayer-overlay') && clientHtml2.includes('nav-bar') && clientHtml2.includes('prayerMath.js'));
-    check('Client: main.js có luồng xin bảng khấn + navGo + bong bóng lời khấn',
-      clientMain2.includes("room.send('incense:panel'") && clientMain2.includes('function navGo')
-        && clientMain2.includes('showSpeechBubble') && clientMain2.includes("classList.add('touch')"));
+    const clientCss2 = fs.readFileSync(path.join(__dirname, '..', 'client', 'style.css'), 'utf8');
+    check('Client: index.html có bảng chọn khấn + nạp prayerMath.js, KHÔNG còn thanh navigator',
+      clientHtml2.includes('prayer-overlay') && clientHtml2.includes('prayerMath.js')
+        && !clientHtml2.includes('nav-bar'));
+    check('Client: main.js có luồng xin bảng khấn + bong bóng lời khấn, KHÔNG còn navGo/body.touch',
+      clientMain2.includes("room.send('incense:panel'") && clientMain2.includes('showSpeechBubble')
+        && !clientMain2.includes('function navGo') && !clientMain2.includes("classList.add('touch')"));
+    check('Client: joystick cảm ứng CÓ MẶT lại (phần tử + handler ontouchstart), CSS không còn ẩn joystick',
+      clientHtml2.includes('id="joystick"') && clientMain2.includes("if ('ontouchstart' in window) joyEl.style.display = 'block'")
+        && !clientCss2.includes('body.touch #joystick') && !clientCss2.includes('#nav-bar'));
+    check('Client: CSS chặn bôi chọn/copy toàn UI (user-select + touch-callout) nhưng chừa input/textarea',
+      clientCss2.includes('-webkit-user-select: none') && clientCss2.includes('user-select: none')
+        && clientCss2.includes('-webkit-touch-callout: none')
+        && /input, textarea\s*\{[^}]*user-select: text/.test(clientCss2));
+    check('Client: panel trade có toggle Thị trường/Limit + nút Buy/Sell Limit + danh sách lệnh chờ',
+      clientHtml2.includes('tp-type-limit') && clientHtml2.includes('tp-buy-limit')
+        && clientHtml2.includes('tp-sell-limit') && clientHtml2.includes('pending-orders')
+        && clientMain2.includes("room.send('placeLimit'") && clientMain2.includes("room.send('cancelLimit'")
+        && clientMain2.includes("'trade:pending'"));
     check('Client: ghế của zone sofa/meeting tồn tại trong SEATS phía client',
       clientMain2.includes("id: 'sofa_2'") && clientMain2.includes('chair_${SEATS.length}'));
     check('prayerMath.js hai bản server/client giống hệt nhau',
@@ -789,7 +814,7 @@ async function main() {
       const p = roomB.state.players.get(roomA.sessionId);
       return p && Math.hypot(p.x - screenZone.x, p.z - screenZone.z) < 0.6 ? p : null;
     }, 8000, 'B thấy A tại điểm zone screen').catch(() => null);
-    check('Navigator: vị trí teleport qua move khớp cho client khác (zone Màn hình lớn)',
+    check('Di chuyển: vị trí nhảy qua move khớp cho client khác (điểm zone Màn hình lớn)',
       !!aAtZone, aAtZone ? `A=(${aAtZone.x.toFixed(1)},${aAtZone.z.toFixed(1)})` : 'chưa đồng bộ');
     roomA.send('move', { x: 0, y: 0, z: 13, rotY: 0, anim: 'idle', sitId: '' });
     await sleep(300);
@@ -1550,6 +1575,23 @@ async function main() {
         TM.hitSlTp('BUY', 3990, 4020, 3989) === 'sl' && TM.hitSlTp('BUY', 3990, 4020, 4021) === 'tp'
         && TM.hitSlTp('SELL', 4020, 3980, 4021) === 'sl' && TM.hitSlTp('SELL', 4020, 3980, 3979) === 'tp'
         && TM.hitSlTp('BUY', 3990, 4020, 4005) === null);
+      check('TradeMath Limit: validateLimit — Buy Limit phải DƯỚI giá hiện tại, Sell Limit phải TRÊN',
+        TM.validateLimit('BUY', 4000, 3990) === null && !!TM.validateLimit('BUY', 4000, 4000)
+        && !!TM.validateLimit('BUY', 4000, 4010)
+        && TM.validateLimit('SELL', 4000, 4010) === null && !!TM.validateLimit('SELL', 4000, 4000)
+        && !!TM.validateLimit('SELL', 4000, 3990) && !!TM.validateLimit('BUY', 4000, -5));
+      check('TradeMath Limit: hitLimit — BUY khớp khi spot <= giá đặt, SELL khi spot >= giá đặt',
+        TM.hitLimit('BUY', 3990, 3990) === true && TM.hitLimit('BUY', 3990, 3985) === true
+        && TM.hitLimit('BUY', 3990, 3991) === false
+        && TM.hitLimit('SELL', 4010, 4010) === true && TM.hitLimit('SELL', 4010, 4015) === true
+        && TM.hitLimit('SELL', 4010, 4009) === false);
+      // Chế độ PnL của lệnh Limit: gốc quy đổi là GIÁ KÍCH HOẠT (3990),
+      // không phải spot (4000): lỗ $50 ở 0.10 lot -> SL = 3990 - 5 = 3985.
+      check('TradeMath Limit: quy đổi PnL -> giá SL/TP lấy GIÁ KÍCH HOẠT làm gốc (không phải spot)',
+        near(TM.slPriceFromPnl('BUY', 3990, 0.10, 50), 3985)
+        && near(TM.tpPriceFromPnl('BUY', 3990, 0.10, 150), 4005)
+        && near(TM.slPriceFromPnl('SELL', 4010, 0.10, 50), 4015)
+        && TM.slPriceFromPnl('BUY', 3990, 0.10, 50) !== TM.slPriceFromPnl('BUY', 4000, 0.10, 50));
     }
 
     // --- Sổ paper DB (paperLedger) + engine trade bằng FEED GIẢ ---
@@ -1643,6 +1685,66 @@ async function main() {
       const tickR = await engine2.tick();
       check('Engine: vị thế khôi phục vẫn được canh SL sau boot lại',
         tickR.some((r) => r.trade.id === t4.id && r.trade.close_reason === 'sl'));
+
+      // --- Lệnh chờ Limit (feed giả, giá hiện tại 4000) ---
+      fakePrice = 4000;
+      const l1 = await engine.placeLimit(accId, { side: 'BUY', lots: 0.10, triggerPrice: 3990, sl: 3980, tp: 4020 });
+      check('Engine Limit: đặt Buy Limit 3990 (dưới giá 4000) -> status pending, ghi DB, chưa thành vị thế',
+        l1.status === 'pending' && (await pdb.getTrade(l1.id)).status === 'pending'
+        && engine.pendingOf(accId).some((t) => t.id === l1.id)
+        && !engine.positionsOf(accId).some((t) => t.id === l1.id));
+      let limErr1 = '';
+      try { await engine.placeLimit(accId, { side: 'BUY', lots: 0.10, triggerPrice: 4010 }); } catch (e) { limErr1 = e.code; }
+      check('Engine Limit: Buy Limit với giá kích hoạt TRÊN giá hiện tại -> từ chối (BAD_LIMIT)',
+        limErr1 === 'BAD_LIMIT', limErr1);
+      let limErr2 = '';
+      try { await engine.placeLimit(accId, { side: 'SELL', lots: 0.10, triggerPrice: 3990 }); } catch (e) { limErr2 = e.code; }
+      check('Engine Limit: Sell Limit với giá kích hoạt DƯỚI giá hiện tại -> từ chối (BAD_LIMIT)',
+        limErr2 === 'BAD_LIMIT', limErr2);
+      let limErr3 = '';
+      try { await engine.placeLimit(accId, { side: 'BUY', lots: 0.10, triggerPrice: 3990, sl: 3995 }); } catch (e) { limErr3 = e.code; }
+      check('Engine Limit: SL kiểm theo GIÁ KÍCH HOẠT (SL 3995 > giá vào 3990 của BUY) -> từ chối (BAD_SLTP)',
+        limErr3 === 'BAD_SLTP', limErr3);
+      const l2 = await engine.placeLimit(accId, { side: 'SELL', lots: 0.05, triggerPrice: 4010 });
+      check('Engine Limit: đặt Sell Limit 4010 (trên giá 4000) -> pending', l2.status === 'pending');
+      let ownLimErr = '';
+      try { await engine.cancelLimit(reg2.account.id, l2.id); } catch (e) { ownLimErr = e.code; }
+      check('Engine Limit: hủy lệnh chờ của NGƯỜI KHÁC -> từ chối (NOT_OWNER)', ownLimErr === 'NOT_OWNER', ownLimErr);
+      const cancelled = await engine.cancelLimit(accId, l2.id);
+      check('Engine Limit: chủ lệnh hủy -> DB ghi cancelled, hết trong danh sách chờ',
+        cancelled.status === 'cancelled' && (await pdb.getTrade(l2.id)).status === 'cancelled'
+        && !engine.pendingOf(accId).some((t) => t.id === l2.id));
+      let cancelAgainErr = '';
+      try { await engine.cancelLimit(accId, l2.id); } catch (e) { cancelAgainErr = e.code; }
+      check('Engine Limit: hủy lại lệnh đã hủy -> NOT_FOUND', cancelAgainErr === 'NOT_FOUND', cancelAgainErr);
+      fakePrice = 3995;
+      await engine.tick();
+      check('Engine Limit: giá 3995 chưa chạm giá kích hoạt 3990 -> lệnh vẫn chờ',
+        engine.pendingOf(accId).some((t) => t.id === l1.id)
+        && !engine.positionsOf(accId).some((t) => t.id === l1.id));
+      fakePrice = 3990;
+      await engine.tick();
+      const filledRow = await pdb.getTrade(l1.id);
+      check('Engine Limit: giá chạm 3990 -> KHỚP thành vị thế mở, giá vào đúng = giá kích hoạt',
+        filledRow.status === 'open' && filledRow.entry_price === 3990
+        && engine.positionsOf(accId).some((t) => t.id === l1.id)
+        && !engine.pendingOf(accId).some((t) => t.id === l1.id),
+        `status=${filledRow.status}, entry=${filledRow.entry_price}`);
+      fakePrice = 3980;
+      const tickL = await engine.tick();
+      check('Engine Limit: vị thế vừa khớp được canh SL tiếp -> chạm SL 3980 đóng reason=sl, PnL -$100',
+        tickL.some((r) => r.trade.id === l1.id && r.trade.close_reason === 'sl' && r.pnl === -100),
+        `closed=${tickL.length}`);
+      const l3 = await engine.placeLimit(accId, { side: 'BUY', lots: 0.02, triggerPrice: 3950 });
+      const engine3 = createTradeEngine({ db: pdb, paper, priceOf: () => fakePrice, onClosed: () => {} });
+      await engine3.restore();
+      check('Engine Limit: "boot lại" -> restore nạp lại đúng lệnh đang chờ',
+        engine3.pendingOf(accId).some((t) => t.id === l3.id));
+      fakePrice = 3949;
+      await engine3.tick();
+      check('Engine Limit: lệnh chờ khôi phục vẫn khớp khi giá quét qua (vào = 3950)',
+        engine3.positionsOf(accId).some((t) => t.id === l3.id && t.entry_price === 3950)
+        && (await pdb.getTrade(l3.id)).status === 'open');
       const del = await pdb.deleteAccount(reg2.account.id);
       check('Admin delete (DB): xóa tài khoản + sổ paper của họ, tài khoản khác nguyên vẹn',
         del === true && (await pdb.getAccountById(reg2.account.id)) === null
@@ -2030,6 +2132,42 @@ async function main() {
               8000, 'trade:positions rỗng sau đóng').catch(() => null);
             check('Server6: đóng tay -> vị thế mất khỏi state + trade:positions rỗng',
               !!closedGone && !!posEmpty);
+          }
+          // --- Lệnh chờ Limit qua phòng thật (giá spot thật) ---
+          let pendMsg = null;
+          roomT.onMessage('trade:pending', (m) => { pendMsg = m; });
+          const pLim = roomT.state.priceXAU;
+          roomT.send('placeLimit', {
+            symbol: 'XAUUSD', side: 'BUY', lots: 0.05,
+            triggerPrice: Math.round((pLim - 30) * 100) / 100, // sâu dưới giá: không khớp ngay
+          });
+          const gotPend = await waitFor(() => (pendMsg && pendMsg.pending.length === 1 ? pendMsg : null),
+            8000, 'DB nhận trade:pending 1 lệnh').catch(() => null);
+          check('Server6: DB đặt Buy Limit dưới giá hiện tại -> nhận trade:pending với đúng giá kích hoạt',
+            !!gotPend && Math.abs(gotPend.pending[0].trigger - Math.round((pLim - 30) * 100) / 100) < 0.011,
+            gotPend ? `trigger=${gotPend.pending[0].trigger}` : 'không nhận được');
+          errT = null;
+          roomT.send('placeLimit', {
+            symbol: 'XAUUSD', side: 'BUY', lots: 0.05,
+            triggerPrice: Math.round((pLim + 30) * 100) / 100, // TRÊN giá hiện tại -> sai phía Buy Limit
+          });
+          const limErr = await waitFor(() => errT, 8000, 'DB nhận lỗi Limit sai phía').catch(() => null);
+          check('Server6: Buy Limit với giá kích hoạt TRÊN giá hiện tại -> server từ chối kèm lý do',
+            !!limErr && /THẤP hơn giá hiện tại/.test(limErr.msg || ''), limErr ? limErr.msg : 'không có lỗi');
+          errG = null;
+          roomG.send('placeLimit', {
+            symbol: 'XAUUSD', side: 'BUY', lots: 0.05,
+            triggerPrice: Math.round((pLim - 30) * 100) / 100,
+          });
+          const gLimErr = await waitFor(() => errG, 8000, 'khách nhận tradeError placeLimit').catch(() => null);
+          check('Server6: Khách vãng lai đặt lệnh chờ Limit -> server từ chối "Giao dịch đang tạm tắt"',
+            !!gLimErr && gLimErr.msg === 'Giao dịch đang tạm tắt', gLimErr ? gLimErr.msg : 'không có lỗi');
+          if (gotPend) {
+            pendMsg = null;
+            roomT.send('cancelLimit', { id: gotPend.pending[0].id });
+            const pendEmpty = await waitFor(() => (pendMsg && pendMsg.pending.length === 0 ? pendMsg : null),
+              8000, 'trade:pending rỗng sau hủy').catch(() => null);
+            check('Server6: chủ lệnh hủy lệnh chờ -> trade:pending rỗng', !!pendEmpty);
           }
         }
         await roomT.leave();

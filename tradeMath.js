@@ -70,6 +70,32 @@
     return null;
   }
 
+  // Kiểm tra GIÁ KÍCH HOẠT của lệnh chờ Limit so với giá hiện tại.
+  // Buy Limit: kích hoạt phải THẤP hơn giá hiện tại (chờ giá rơi xuống mới
+  // mua). Sell Limit: kích hoạt phải CAO hơn giá hiện tại (chờ giá lên tới
+  // mới bán). Hợp lệ -> null; sai -> câu lỗi tiếng Việt.
+  function validateLimit(side, currentPrice, triggerPrice) {
+    const cur = +currentPrice;
+    const trg = +triggerPrice;
+    if (!isFinite(cur) || cur <= 0) return 'Chưa có giá hiện tại hợp lệ';
+    if (!isFinite(trg) || trg <= 0) return 'Giá kích hoạt không hợp lệ';
+    if (side === 'BUY') {
+      if (trg >= cur) return 'Buy Limit: giá kích hoạt phải THẤP hơn giá hiện tại (mua khi giá rơi xuống)';
+    } else if (side === 'SELL') {
+      if (trg <= cur) return 'Sell Limit: giá kích hoạt phải CAO hơn giá hiện tại (bán khi giá lên tới)';
+    } else {
+      return 'Hướng lệnh không hợp lệ';
+    }
+    return null;
+  }
+
+  // Giá price đã chạm/đi qua giá kích hoạt của lệnh chờ chưa?
+  // Buy Limit khớp khi spot <= giá đặt; Sell Limit khi spot >= giá đặt.
+  function hitLimit(side, triggerPrice, price) {
+    if (!price || !triggerPrice) return false;
+    return side === 'BUY' ? price <= triggerPrice : price >= triggerPrice;
+  }
+
   // Vị thế có chạm SL/TP ở giá price không? -> 'sl' | 'tp' | null.
   function hitSlTp(side, sl, tp, price) {
     if (!price) return null;
@@ -86,6 +112,6 @@
   return {
     OZ_PER_LOT, LOT_MIN, LOT_MAX, LOT_STEP,
     round2, pnl, tpPriceFromPnl, slPriceFromPnl, pnlAtPrice,
-    normalizeLots, validateSlTp, hitSlTp,
+    normalizeLots, validateSlTp, hitSlTp, validateLimit, hitLimit,
   };
 });

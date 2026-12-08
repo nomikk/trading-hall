@@ -1811,6 +1811,10 @@ async function connect() {
       myPositions = (msg && msg.positions) || [];
       renderMyPositions();
     });
+    room.onMessage('trade:pending', (msg) => {
+      myPending = (msg && msg.pending) || [];
+      renderPendingOrders();
+    });
     room.onMessage('chat', (msg) => addChatMessage(msg));
     // Cooldown mềm 2s phía server: tin bị chặn -> nhắc nhỏ thoáng qua và
     // trả lại nội dung vừa gõ vào ô nhập (nếu đang trống) để gửi lại.
@@ -1925,61 +1929,12 @@ function nearestSeat() {
   return best;
 }
 
-/* ============ Quick Navigator — CHỈ thiết bị cảm ứng (backlog Mục 4) ============
-   Nhận diện touch -> gắn class 'touch' lên body: CSS hiện thanh điều
-   hướng theo khu ở cạnh dưới và ẨN joystick hẳn (body.touch #joystick).
-   Desktop KHÔNG có class này -> giữ nguyên WASD + joystick như cũ.
-   Bấm 1 khu: đóng mọi lớp đang mở (luật một-overlay), đặt nhân vật tại
-   điểm đứng định sẵn của khu (bảng NAV_ZONES dùng chung với server qua
-   PrayerMath), quay mặt + camera về điểm nhìn của khu, gửi 'move' NGAY
-   để server cập nhật vị trí trước (cùng kênh, đúng thứ tự) rồi mới mở
-   thẳng chức năng của khu. Zone 'seat' ngồi luôn xuống ghế seatId. */
-const IS_TOUCH = window.PrayerMath ? window.PrayerMath.isTouchDevice(window, navigator) : ('ontouchstart' in window);
-if (IS_TOUCH) document.body.classList.add('touch');
-const navBar = document.getElementById('nav-bar');
-if (window.PrayerMath && navBar) {
-  for (const zone of window.PrayerMath.NAV_ZONES) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'nav-btn';
-    const ico = document.createElement('span');
-    ico.className = 'nav-ico';
-    ico.textContent = zone.icon;
-    const lab = document.createElement('span');
-    lab.textContent = zone.label;
-    b.append(ico, lab);
-    b.addEventListener('click', () => navGo(zone));
-    navBar.appendChild(b);
-  }
-}
-function navGo(zone) {
-  if (!me || !room || cutscene) return;
-  closeLayers('__none__'); // luật một-overlay: đóng hết lớp đang mở
-  const seat = zone.action === 'seat' ? SEAT_BY_ID[zone.seatId] : null;
-  state.sitting = seat || null;
-  state.pos.set(zone.x, state.pos.y, zone.z);
-  state.vy = 0;
-  const yaw = Math.atan2(-(zone.lookX - zone.x), -(zone.lookZ - zone.z));
-  state.yaw = yaw;
-  state.camYaw = yaw;
-  state.camPitch = 0.10;
-  // Gửi move ngay: server xử lý theo thứ tự trên cùng kết nối nên vị trí
-  // mới kịp cập nhật trước khi các lệnh mở chức năng (npc:open /
-  // welfare:get / incense:panel) kiểm khoảng cách.
-  room.send('move', {
-    x: zone.x, y: groundHeight(zone.x, zone.z), z: zone.z, rotY: yaw,
-    anim: seat ? 'sit' : 'idle', sitId: seat ? seat.id : '',
-  });
-  lastSend = performance.now();
-  if (zone.action === 'may') {
-    if (!mayBusyOther) room.send('npc:open', {});
-    else showToast('Mây đang bận tiếp khách khác');
-  } else if (zone.action === 'welfare') openWelfare();
-  else if (zone.action === 'incense') openPrayerPanel();
-  else if (zone.action === 'shelf') openShelf();
-  else if (zone.action === 'closet') openCloset();
-  // 'screen' (đứng ngắm chart) và 'seat' (đã ngồi): không mở overlay.
-}
+/* ============ Quick Navigator — ĐÃ GỠ (phản hồi test iPhone 08/12/2026) ============
+   Diego test thật: thanh navigator không tiện bằng joystick -> gỡ hẳn
+   khỏi giao diện, joystick cảm ứng hoạt động lại như trước (hiển thị bởi
+   handler 'ontouchstart' ở khối joystick phía trên; không còn CSS
+   body.touch ẩn joystick nữa). Dữ liệu NAV_ZONES trong PrayerMath/layout
+   giữ nguyên phía server (vô hại, không còn client nào dùng). */
 
 /* ============ Tương tác phím E thống nhất ============ */
 // Mọi tương tác dùng chung 1 phím E + 1 nút bấm trên màn hình: hệ thống chọn
@@ -2319,12 +2274,15 @@ document.getElementById('tp-reset').addEventListener('click', () => { if (room) 
 let myCanTrade = false;   // từ response /login (true chỉ với tài khoản DB)
 let myPaper = null;       // { balance, pnl, floating } — sổ paper của mình
 let myPositions = [];     // vị thế của mình (server gửi qua trade:positions)
+let myPending = [];       // lệnh chờ Limit của mình (server gửi qua trade:pending)
 let slTpMode = 'price';   // 'price' | 'pnl'
+let orderType = 'market'; // 'market' | 'limit'
 let lastXauPrice = 0;     // giá XAUUSD mới nhất từ state (vòng 2Hz cập nhật)
 
 const tpLotsEl = document.getElementById('tp-lots');
 const tpSlEl = document.getElementById('tp-sl');
 const tpTpEl = document.getElementById('tp-tp');
+const tpLimitEl = document.getElementById('tp-limit-price');
 
 function tpLotValue() {
   const n = TM ? TM.normalizeLots(parseFloat(tpLotsEl.value)) : null;
@@ -2358,10 +2316,90 @@ function setSlTpMode(mode) {
 tpModePriceBtn.addEventListener('click', () => setSlTpMode('price'));
 tpModePnlBtn.addEventListener('click', () => setSlTpMode('pnl'));
 
+/* ---- Loại lệnh: Thị trường | Chờ Limit ----
+   Limit: nhập GIÁ KÍCH HOẠT rồi bấm BUY LIMIT / SELL LIMIT. Buy Limit chờ
+   giá rơi XUỐNG tới giá đặt, Sell Limit chờ giá lên TỚI giá đặt (server
+   kiểm tra lại phía). SL/TP ở chế độ Limit quy đổi từ giá kích hoạt. */
+const tpTypeMarketBtn = document.getElementById('tp-type-market');
+const tpTypeLimitBtn = document.getElementById('tp-type-limit');
+function setOrderType(type) {
+  orderType = type;
+  tpTypeMarketBtn.classList.toggle('on', type === 'market');
+  tpTypeLimitBtn.classList.toggle('on', type === 'limit');
+  document.getElementById('tp-market-actions').style.display = type === 'market' ? '' : 'none';
+  document.getElementById('tp-limit-box').style.display = type === 'limit' ? '' : 'none';
+  updateSlTpPreview();
+}
+tpTypeMarketBtn.addEventListener('click', () => setOrderType('market'));
+tpTypeLimitBtn.addEventListener('click', () => setOrderType('limit'));
+tpLimitEl.addEventListener('input', updateSlTpPreview);
+document.getElementById('tp-buy-limit').addEventListener('click', () => sendLimit('BUY'));
+document.getElementById('tp-sell-limit').addEventListener('click', () => sendLimit('SELL'));
+
+function sendLimit(side) {
+  if (!room) return;
+  if (!myCanTrade) { tpMsg.textContent = 'Giao dịch đang tạm tắt'; return; }
+  if (!lastXauPrice) { tpMsg.textContent = 'Đang chờ giá XAUUSD…'; return; }
+  const trigger = tpParse(tpLimitEl);
+  if (!trigger) { tpMsg.textContent = 'Hãy nhập giá kích hoạt cho lệnh chờ'; return; }
+  const badSide = TM ? TM.validateLimit(side, lastXauPrice, trigger) : null;
+  if (badSide) { tpMsg.textContent = badSide; return; }
+  const lots = tpLotValue();
+  const { sl, tp } = slTpPricesFor(side);
+  const invalid = TM ? TM.validateSlTp(side, trigger, sl, tp) : null;
+  if (invalid) { tpMsg.textContent = invalid; return; }
+  tpMsg.textContent = '';
+  room.send('placeLimit', { symbol: 'XAUUSD', side, lots, triggerPrice: trigger, sl, tp });
+}
+
+// Vẽ danh sách lệnh ĐANG CHỜ của mình (tài khoản DB): hướng, lot, giá
+// kích hoạt, SL/TP và nút Hủy (server kiểm tra đúng chủ mới cho hủy).
+function renderPendingOrders() {
+  const wrap = document.getElementById('tp-pending-wrap');
+  const box = document.getElementById('pending-orders');
+  if (!wrap || !box) return;
+  wrap.style.display = myCanTrade && myPending.length ? '' : 'none';
+  box.innerHTML = '';
+  for (const p of myPending) {
+    const row = document.createElement('div');
+    row.className = 'pos';
+    const main = document.createElement('div');
+    main.className = 'pos-main';
+    const side = document.createElement('span');
+    side.className = 'side-' + p.side;
+    side.textContent = p.side + ' LIMIT';
+    const info = document.createElement('span');
+    info.textContent = `${p.symbol} ${(+p.lots).toFixed(2)} @ ${fmtPrice(p.symbol, p.trigger)}`;
+    main.append(side, info);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pos-close';
+    btn.textContent = 'Hủy';
+    btn.addEventListener('click', () => {
+      if (room) room.send('cancelLimit', { id: p.id });
+    });
+    const sub = document.createElement('div');
+    sub.className = 'pos-sub';
+    const bits = [];
+    if (p.sl) bits.push('SL ' + fmtPrice(p.symbol, p.sl));
+    if (p.tp) bits.push('TP ' + fmtPrice(p.symbol, p.tp));
+    sub.textContent = bits.length ? bits.join(' · ') : 'Không đặt SL/TP';
+    row.append(main, btn, sub);
+    box.appendChild(row);
+  }
+}
+
 // Đọc 1 ô nhập SL/TP: trống/không hợp lệ -> null.
 function tpParse(el) {
   const v = parseFloat(el.value);
   return isFinite(v) && v > 0 ? v : null;
+}
+
+// Giá GỐC để quy đổi SL/TP: lệnh market -> giá spot hiện tại; lệnh Limit
+// -> GIÁ KÍCH HOẠT (giá vào thật khi khớp), không phải spot.
+function entryBasePrice() {
+  if (orderType === 'limit') return tpParse(tpLimitEl) || 0;
+  return lastXauPrice;
 }
 
 // Quy đổi SL/TP người dùng đang nhập -> GIÁ cho một hướng lệnh cụ thể.
@@ -2372,10 +2410,11 @@ function slTpPricesFor(side) {
   const slIn = tpParse(tpSlEl);
   const tpIn = tpParse(tpTpEl);
   if (slTpMode === 'price') return { sl: slIn, tp: tpIn };
-  if (!lastXauPrice) return { sl: null, tp: null };
+  const base = entryBasePrice();
+  if (!base) return { sl: null, tp: null };
   return {
-    sl: slIn === null ? null : TM.slPriceFromPnl(side, lastXauPrice, lots, slIn),
-    tp: tpIn === null ? null : TM.tpPriceFromPnl(side, lastXauPrice, lots, tpIn),
+    sl: slIn === null ? null : TM.slPriceFromPnl(side, base, lots, slIn),
+    tp: tpIn === null ? null : TM.tpPriceFromPnl(side, base, lots, tpIn),
   };
 }
 
@@ -2385,7 +2424,13 @@ function slTpPricesFor(side) {
 function updateSlTpPreview() {
   const box = document.getElementById('tp-preview');
   if (!box || !TM) return;
-  if (!lastXauPrice) { box.textContent = 'Đang chờ giá XAUUSD…'; return; }
+  const base = entryBasePrice();
+  if (!base) {
+    box.textContent = orderType === 'limit'
+      ? 'Nhập giá kích hoạt để xem trước SL/TP theo giá vào lệnh.'
+      : 'Đang chờ giá XAUUSD…';
+    return;
+  }
   const lots = tpLotValue();
   const slIn = tpParse(tpSlEl);
   const tpIn = tpParse(tpTpEl);
@@ -2396,8 +2441,8 @@ function updateSlTpPreview() {
   const line = (side) => {
     if (slTpMode === 'price') {
       const parts = [];
-      if (slIn !== null) parts.push(`SL ${fmtPrice('XAUUSD', slIn)} (${money(TM.pnlAtPrice(side, lastXauPrice, lots, slIn))})`);
-      if (tpIn !== null) parts.push(`TP ${fmtPrice('XAUUSD', tpIn)} (${money(TM.pnlAtPrice(side, lastXauPrice, lots, tpIn))})`);
+      if (slIn !== null) parts.push(`SL ${fmtPrice('XAUUSD', slIn)} (${money(TM.pnlAtPrice(side, base, lots, slIn))})`);
+      if (tpIn !== null) parts.push(`TP ${fmtPrice('XAUUSD', tpIn)} (${money(TM.pnlAtPrice(side, base, lots, tpIn))})`);
       return parts.join(' · ');
     }
     const { sl, tp } = slTpPricesFor(side);
@@ -2424,10 +2469,11 @@ function applyTradePerm() {
   document.getElementById('tp-off').style.display = off ? 'block' : 'none';
   document.getElementById('pro-toggle-wrap').style.display = off ? '' : 'none';
   document.getElementById('tp-reset').style.display = off ? '' : 'none';
-  for (const id of ['tp-buy', 'tp-sell', 'tp-lot-minus', 'tp-lot-plus', 'tp-mode-price', 'tp-mode-pnl']) {
+  for (const id of ['tp-buy', 'tp-sell', 'tp-lot-minus', 'tp-lot-plus', 'tp-mode-price', 'tp-mode-pnl',
+    'tp-type-market', 'tp-type-limit', 'tp-buy-limit', 'tp-sell-limit']) {
     document.getElementById(id).disabled = off;
   }
-  for (const el of [tpLotsEl, tpSlEl, tpTpEl]) el.disabled = off;
+  for (const el of [tpLotsEl, tpSlEl, tpTpEl, tpLimitEl]) el.disabled = off;
   if (off) renderPaperSummary();
 }
 applyTradePerm(); // trạng thái ban đầu: chưa đăng nhập -> panel ở chế độ tắt

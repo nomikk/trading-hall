@@ -295,6 +295,41 @@ function createPgDb(connectionString) {
         `SELECT * FROM trades WHERE status = 'open' AND account_id = $1 ORDER BY id`, [accountId]);
       return rows.map(normTrade);
     },
+    // Lệnh chờ Limit: cùng bảng trades, status 'pending'; entry_price lưu
+    // GIÁ KÍCH HOẠT (chính là giá vào khi khớp). GTC — không hết hạn.
+    async insertPendingTrade({ accountId, symbol, side, lot, triggerPrice, sl, tp }) {
+      const rows = await query(
+        `INSERT INTO trades (account_id, symbol, side, lot, entry_price, sl, tp, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending') RETURNING *`,
+        [accountId, symbol, side, lot, triggerPrice, sl || null, tp || null],
+      );
+      return normTrade(rows[0]);
+    },
+    async listPendingTrades() {
+      const rows = await query(`SELECT * FROM trades WHERE status = 'pending' ORDER BY id`);
+      return rows.map(normTrade);
+    },
+    async listPendingTradesByAccount(accountId) {
+      const rows = await query(
+        `SELECT * FROM trades WHERE status = 'pending' AND account_id = $1 ORDER BY id`, [accountId]);
+      return rows.map(normTrade);
+    },
+    async activateTrade(id) {
+      const rows = await query(
+        `UPDATE trades SET status = 'open', opened_at = now()
+         WHERE id = $1 AND status = 'pending' RETURNING *`,
+        [id],
+      );
+      return normTrade(rows[0]);
+    },
+    async cancelPendingTrade(id) {
+      const rows = await query(
+        `UPDATE trades SET status = 'cancelled', closed_at = now(), close_reason = 'cancelled'
+         WHERE id = $1 AND status = 'pending' RETURNING *`,
+        [id],
+      );
+      return normTrade(rows[0]);
+    },
     async addPaperEvent(accountId, type, amount) {
       await query('INSERT INTO paper_events (account_id, type, amount) VALUES ($1, $2, $3)',
         [accountId, type, amount || 0]);
@@ -490,6 +525,36 @@ function createMemoryDb() {
       return [...trades.values()]
         .filter((t) => t.status === 'open' && t.account_id === Number(accountId))
         .map((t) => ({ ...t }));
+    },
+    async insertPendingTrade({ accountId, symbol, side, lot, triggerPrice, sl, tp }) {
+      const t = {
+        id: nextTradeId++, account_id: Number(accountId), symbol, side,
+        lot, entry_price: triggerPrice, exit_price: null,
+        sl: sl || null, tp: tp || null, status: 'pending',
+        opened_at: Date.now(), closed_at: null, close_reason: null, pnl: null,
+      };
+      trades.set(t.id, t);
+      return { ...t };
+    },
+    async listPendingTrades() {
+      return [...trades.values()].filter((t) => t.status === 'pending').map((t) => ({ ...t }));
+    },
+    async listPendingTradesByAccount(accountId) {
+      return [...trades.values()]
+        .filter((t) => t.status === 'pending' && t.account_id === Number(accountId))
+        .map((t) => ({ ...t }));
+    },
+    async activateTrade(id) {
+      const t = trades.get(Number(id));
+      if (!t || t.status !== 'pending') return null;
+      t.status = 'open'; t.opened_at = Date.now();
+      return { ...t };
+    },
+    async cancelPendingTrade(id) {
+      const t = trades.get(Number(id));
+      if (!t || t.status !== 'pending') return null;
+      t.status = 'cancelled'; t.closed_at = Date.now(); t.close_reason = 'cancelled';
+      return { ...t };
     },
     async addPaperEvent(accountId, type, amount) {
       events.push({

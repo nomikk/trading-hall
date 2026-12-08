@@ -79,12 +79,32 @@ setTimeout(function () {
         </div>
         <div id="tp-preview"></div>
       </div>
-      <div class="tp-row tp-actions">
+      <div class="tp-mode-row">
+        <span class="tp-lbl">Loại lệnh</span>
+        <div class="tp-seg" role="group" aria-label="Loại lệnh">
+          <button type="button" id="tp-type-market" class="on">Thị trường</button>
+          <button type="button" id="tp-type-limit">Chờ Limit</button>
+        </div>
+      </div>
+      <div class="tp-row tp-actions" id="tp-market-actions">
         <button id="tp-buy" class="buy">BUY<span class="tp-btn-price" id="tp-buy-price"></span></button>
         <button id="tp-sell" class="sell">SELL<span class="tp-btn-price" id="tp-sell-price"></span></button>
       </div>
+      <div id="tp-limit-box" style="display:none">
+        <div class="tp-sltp-grid">
+          <label class="tp-field"><span>Giá kích hoạt</span><input id="tp-limit-price" type="number" step="0.01" min="0" placeholder="giá chờ khớp" inputmode="decimal"></label>
+        </div>
+        <div class="tp-row tp-actions">
+          <button id="tp-buy-limit" class="buy" type="button">BUY LIMIT</button>
+          <button id="tp-sell-limit" class="sell" type="button">SELL LIMIT</button>
+        </div>
+      </div>
       <button id="tp-reset" class="ghost" type="button">Reset TK</button>
       <div id="tp-msg"></div>
+      <div id="tp-pending-wrap" style="display:none">
+        <div class="tp-list-title">⏳ Lệnh đang chờ</div>
+        <div id="pending-orders"></div>
+      </div>
       <div id="positions"></div>
     </div>
   </div>
@@ -231,7 +251,7 @@ setTimeout(function () {
     </div>
   </div>
 
-  <nav id="nav-bar" style="display:none" aria-label="Điều hướng nhanh theo khu"></nav>
+
 
   <div id="closet-overlay" class="overlay" style="display:none">
     <div class="overlay-inner closet-inner">
