@@ -300,14 +300,23 @@ async function main() {
     check('Server 1 (env TRADING_ENABLED=1): state.tradingEnabled = true',
       roomB.state.tradingEnabled === true, `tradingEnabled=${roomB.state.tradingEnabled}`);
 
-    // --- Trợ cấp xã hội: welfare:get cạnh quầy + PnL trên state + reset ---
+    // --- Trợ cấp xã hội: welfare:get cạnh sofa (vị trí mới) + PnL + reset ---
     let welfareData = null;
     roomA.onMessage('welfare:data', (m) => { welfareData = m; });
+    // Vị trí CŨ (bàn quầy ở x=5.2, đã bỏ): đứng đó xin dữ liệu phải bị từ
+    // chối khoảng cách (server WELFARE nay ở sofa trước kệ sách 14.6,15.55)
     roomA.send('move', { x: 5.2, y: 0, z: 15.6, rotY: 0, anim: 'idle', sitId: '' });
     await sleep(500);
     roomA.send('welfare:get', {});
+    await sleep(1200);
+    check('Welfare: đứng ở vị trí cũ (x=5.2) -> bị từ chối khoảng cách, không nhận welfare:data',
+      welfareData === null, welfareData ? 'vẫn nhận được dữ liệu' : 'đúng, không có dữ liệu');
+    // Vị trí MỚI: đứng trước sofa trợ cấp cạnh kệ sách -> nhận dữ liệu
+    roomA.send('move', { x: 14.6, y: 0, z: 14.9, rotY: 0, anim: 'idle', sitId: '' });
+    await sleep(500);
+    roomA.send('welfare:get', {});
     const gotWelfare = await waitFor(() => welfareData, 8000, 'A nhận welfare:data').catch(() => null);
-    check('Welfare: đứng gần quầy -> nhận welfare:data, số dư khởi điểm đúng 500, PnL 0',
+    check('Welfare: đứng gần sofa trợ cấp (vị trí mới) -> nhận welfare:data, số dư khởi điểm đúng 500, PnL 0',
       !!gotWelfare && gotWelfare.me.balance === 500 && gotWelfare.me.pnl === 0 && gotWelfare.me.rescuedToday === false,
       gotWelfare ? `balance=${gotWelfare.me.balance}, pnl=${gotWelfare.me.pnl}` : 'không nhận được');
     check('Welfare: bảng toàn sảnh có cả test1 + test2, log có sự kiện khởi tạo của test1',

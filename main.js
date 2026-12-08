@@ -48,6 +48,9 @@ SEATS.push({ id: 'sofa_2', x: 14.4, z: 8.2, yaw: -Math.PI / 2, sitY: 0.48, stand
 SEATS.push({ id: 'sofa_3', x: 14.4, z: 9.8, yaw: -Math.PI / 2, sitY: 0.48, standBack: -3.0 });
 SEATS.push({ id: 'sofa_4', x: 16.35, z: 6.6, yaw: Math.PI, sitY: 0.45, standBack: 1.5 });
 SEATS.push({ id: 'sofa_5', x: 16.35, z: 11.4, yaw: 0, sitY: 0.45, standBack: 1.5 });
+// Sofa trước kệ sách: 2 chỗ 2 bên nhân viên trợ cấp (ngồi giữa, x=14.6)
+SEATS.push({ id: 'sofa_6', x: 13.75, z: 15.55, yaw: 0, sitY: 0.48, standBack: -1.3 });
+SEATS.push({ id: 'sofa_7', x: 15.45, z: 15.55, yaw: 0, sitY: 0.48, standBack: -1.3 });
 const SEAT_BY_ID = {};
 for (const s of SEATS) SEAT_BY_ID[s.id] = s;
 
@@ -1218,9 +1221,9 @@ contact(MAY_POS.x, MAY_POS.z, 1.6, 1.6);
 /* ============ Khu DÂNG HƯƠNG (tường trước, dưới bức tranh lớn) ============ */
 // Lư hương lớn bằng đồng tối trên bệ đá + mặt gỗ, cắm sẵn mấy que hương đang
 // cháy. Vị trí PHẢI khớp INCENSE trong server/layout.js (server kiểm khoảng
-// cách + cooldown 15s). Khói: THREE.Points + ShaderMaterial tự viết, trần 56
-// hạt vòng lặp (bốc lên, xoáy nhẹ, mờ dần) — cập nhật trên CPU mỗi khung
-// hình, tạm dừng khi tab ẩn; dâng hương thì khói bùng mạnh vài giây (burst).
+// cách + cooldown 15s). Khói: pool 14 mesh poly thấp bay lên từ miệng lư
+// (khối "Khói hương" bên dưới); dâng hương thì khói bùng mạnh vài giây
+// (burst). Bản Points + ShaderMaterial cũ đã bỏ — bị báo lag trên iPhone.
 const INCENSE_POS = { x: 0, z: 16.6 };
 let incenseNewStick = null;
 {
@@ -1278,75 +1281,56 @@ let incenseNewStick = null;
   scene.add(grp);
   contact(INCENSE_POS.x, INCENSE_POS.z, 2.7, 2.7);
 }
-// --- Khói hương ---
-const SMOKE_N = 56;
+// --- Khói hương: pool 14 mesh poly thấp (icosahedron detail 0) ---
+// Mỗi "hạt khói" là 1 mesh dùng CHUNG 1 geometry; material Lambert được
+// clone 1 lần cho từng hạt lúc khởi tạo (để chỉnh opacity riêng) — tuyệt
+// đối không cấp phát thêm trong vòng lặp. Vòng đời: sinh ở miệng lư nhỏ
+// (~0.18m), bay lên chậm ~0.35 m/s, phình to dần (~x2.5), xoay nhẹ, mờ
+// dần rồi tái sinh ở đáy. Burst khi dâng hương: hạt đang sống tạm phình
+// nhanh + bốc cao hơn trong ~4.5s (chỉ đổi tham số, không thêm mesh).
+const SMOKE_N = 14;
 const smokeState = { burst: 0, parts: [] };
-let smokePoints = null, smokePos = null, smokeScale = null, smokeAlpha = null;
 {
-  const sc = document.createElement('canvas');
-  sc.width = 64; sc.height = 64;
-  const sg = sc.getContext('2d');
-  const grad = sg.createRadialGradient(32, 32, 2, 32, 32, 30);
-  grad.addColorStop(0, 'rgba(255,255,255,0.85)');
-  grad.addColorStop(0.55, 'rgba(255,255,255,0.38)');
-  grad.addColorStop(1, 'rgba(255,255,255,0)');
-  sg.fillStyle = grad; sg.fillRect(0, 0, 64, 64);
-  const smokeTex = new THREE.CanvasTexture(sc);
-  smokePos = new Float32Array(SMOKE_N * 3);
-  smokeScale = new Float32Array(SMOKE_N);
-  smokeAlpha = new Float32Array(SMOKE_N);
+  const smokeGroup = new THREE.Group();
+  smokeGroup.position.set(INCENSE_POS.x, 1.42, INCENSE_POS.z);
+  const puffGeo = new THREE.IcosahedronGeometry(1, 0);
+  const puffBaseMat = new THREE.MeshLambertMaterial({ color: 0xcfc8ba, transparent: true, depthWrite: false });
   for (let i = 0; i < SMOKE_N; i++) {
+    const m = new THREE.Mesh(puffGeo, puffBaseMat.clone());
+    m.frustumCulled = false;
+    m.renderOrder = 5;
+    smokeGroup.add(m);
     smokeState.parts.push({
-      age: Math.random(), life: 3.4 + Math.random() * 1.8,
-      r: Math.random() * 0.16, phase: Math.random() * Math.PI * 2,
+      mesh: m,
+      age: Math.random(), life: 5.5 + Math.random() * 2.5,
+      r: Math.random() * 0.13, phase: Math.random() * Math.PI * 2,
       sway: 0.7 + Math.random() * 0.7,
+      spin: (Math.random() - 0.5) * 0.9, spinY: (Math.random() - 0.5) * 0.7,
     });
   }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(smokePos, 3));
-  geo.setAttribute('aScale', new THREE.BufferAttribute(smokeScale, 1));
-  geo.setAttribute('aAlpha', new THREE.BufferAttribute(smokeAlpha, 1));
-  const smokeMat = new THREE.ShaderMaterial({
-    uniforms: { map: { value: smokeTex } },
-    transparent: true, depthWrite: false,
-    vertexShader: `
-      attribute float aScale; attribute float aAlpha; varying float vA;
-      void main() {
-        vA = aAlpha;
-        vec4 mv = modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = aScale * (240.0 / -mv.z);
-        gl_Position = projectionMatrix * mv;
-      }`,
-    fragmentShader: `
-      uniform sampler2D map; varying float vA;
-      void main() {
-        vec4 tx = texture2D(map, gl_PointCoord);
-        gl_FragColor = vec4(vec3(0.92, 0.9, 0.86), tx.a * vA);
-      }`,
-  });
-  smokePoints = new THREE.Points(geo, smokeMat);
-  smokePoints.position.set(INCENSE_POS.x, 1.5, INCENSE_POS.z);
-  smokePoints.frustumCulled = false;
-  scene.add(smokePoints);
+  scene.add(smokeGroup);
 }
 function updateSmoke(dt) {
   smokeState.burst = Math.max(0, smokeState.burst - dt / 4.5);
   const b = smokeState.burst;
   for (let i = 0; i < SMOKE_N; i++) {
     const p = smokeState.parts[i];
-    p.age += (dt / p.life) * (1 + b * 1.3);
+    p.age += (dt / p.life) * (1 + b * 0.9);
     if (p.age > 1) { p.age = 0; p.phase = Math.random() * Math.PI * 2; }
     const a = p.age;
-    const spread = 0.25 + a * 0.85;
-    smokePos[i * 3] = Math.cos(p.phase) * p.r + Math.sin(a * 4.2 * p.sway + p.phase) * 0.14 * spread + a * 0.35; // khói ngả nhẹ về phía sảnh
-    smokePos[i * 3 + 1] = a * (2.1 + b * 0.7);
-    smokePos[i * 3 + 2] = Math.sin(p.phase) * p.r + Math.cos(a * 3.6 * p.sway + p.phase) * 0.14 * spread;
-    smokeScale[i] = (14 + a * 46) * (1 + b * 0.45);
-    smokeAlpha[i] = Math.sin(Math.PI * a) * (0.16 + b * 0.13);
+    const m = p.mesh;
+    const spread = 0.25 + a * 0.8;
+    m.position.set(
+      Math.cos(p.phase) * p.r + Math.sin(a * 4.2 * p.sway + p.phase) * 0.13 * spread + a * 0.3, // ngả nhẹ về phía sảnh
+      a * (2.0 + b * 0.8),
+      Math.sin(p.phase) * p.r + Math.cos(a * 3.6 * p.sway + p.phase) * 0.13 * spread,
+    );
+    const s = (0.17 + a * 0.27) * (1 + b * 0.5); // phình ~x2.5 trong vòng đời
+    m.scale.set(s, s * 1.25, s);
+    m.rotation.x += dt * p.spin;
+    m.rotation.y += dt * p.spinY;
+    m.material.opacity = Math.sin(Math.PI * a) * (0.17 + b * 0.13);
   }
-  smokePoints.geometry.attributes.position.needsUpdate = true;
-  smokePoints.geometry.attributes.aScale.needsUpdate = true;
-  smokePoints.geometry.attributes.aAlpha.needsUpdate = true;
 }
 // Cúi chào khi dâng hương: nghiêng các bộ phận thân trên quanh trục hông
 // (y=0.8). Base transform được chụp lại mỗi khi bắt đầu cúi (avatar đang
@@ -1380,18 +1364,35 @@ function applyBow(av, key, nowMs) {
   setBow(av, idx < 3 ? 0.3 * Math.sin(Math.PI * Math.min(1, frac * 1.2)) : 0);
 }
 
-/* ============ Nhân viên TRỢ CẤP XÃ HỘI (tĩnh, vest đen, tường trước đông) ============ */
-// Đứng sau bàn quầy nhỏ có bảng hiệu, quay mặt ra sảnh (-z). Vị trí PHẢI
-// khớp WELFARE trong server/layout.js (server kiểm khoảng cách khi panel
-// xin dữ liệu). NPC này KHÔNG chat — bấm E chỉ mở panel trợ cấp.
-const WELFARE_POS = { x: 5.2, z: 17.62 };
+/* ============ Nhân viên TRỢ CẤP XÃ HỘI (tĩnh, vest đen, ngồi sofa cạnh kệ sách) ============ */
+// NGỒI chễm chệ trên sofa đặt trước kệ sách (kệ ở 14.6, z≈17.85 tường
+// trước đông), sofa quay mặt ra sảnh (-z), NPC ngồi giữa sofa ngả lưng
+// nhẹ. Vị trí PHẢI khớp WELFARE trong server/layout.js (server kiểm
+// khoảng cách khi panel xin dữ liệu). NPC này KHÔNG chat — bấm E chỉ mở
+// panel trợ cấp. (Trước đây đứng sau bàn quầy ở x=5.2 — đã dời theo yêu
+// cầu của Diego 08/12.)
+const WELFARE_POS = { x: 14.6, z: 15.55 };
+const WELFARE_SIT_Y = 0.48; // = sitY của ghế sofa trong SEATS
 const welfareAv = makeAvatar({ name: 'Trợ cấp xã hội', npc: true, suit: true });
-welfareAv.group.position.set(WELFARE_POS.x, 0, WELFARE_POS.z);
-welfareAv.group.rotation.y = 0; // mặt model là -z: đứng ở tường nam quay ra sảnh
+welfareAv.group.position.set(WELFARE_POS.x, WELFARE_SIT_Y, WELFARE_POS.z);
+welfareAv.group.rotation.y = 0; // mặt model là -z: ngồi quay ra sảnh
+welfareAv.blob.position.y = 0.02 - WELFARE_SIT_Y; // bóng tiếp đất giữ ở mặt sàn
 {
-  const desk = new THREE.Group();
-  box(1.9, 1.02, 0.7, gradMat(COL.walnutTop, COL.walnutBottom, 0.8), WELFARE_POS.x, 0.51, 17.15, desk);
-  box(2.05, 0.08, 0.85, mat(0xa8825a, 0.65), WELFARE_POS.x, 1.06, 17.15, desk);
+  // Sofa 3 chỗ (cùng hình khối với sofa lounge): da nâu + đệm, lưng về
+  // phía kệ sách (+z), mặt ngồi hướng ra sảnh (-z).
+  const sofaMat = gradMat(COL.leatherTop, COL.leatherBottom, 0.7);
+  const cushionMat = gradMat('#7a5233', '#573c22', 0.75);
+  const g = new THREE.Group();
+  g.position.set(WELFARE_POS.x, 0, WELFARE_POS.z);
+  box(3.6, 0.55, 1.25, sofaMat, 0, 0.42, 0, g);
+  box(3.6, 1.05, 0.3, sofaMat, 0, 0.95, 0.52, g);
+  box(0.32, 0.75, 1.25, sofaMat, -1.78, 0.68, 0, g);
+  box(0.32, 0.75, 1.25, sofaMat, 1.78, 0.68, 0, g);
+  box(1.6, 0.18, 1.0, cushionMat, -0.85, 0.76, -0.05, g);
+  box(1.6, 0.18, 1.0, cushionMat, 0.85, 0.76, -0.05, g);
+  scene.add(g);
+  contact(WELFARE_POS.x, WELFARE_POS.z, 4.0, 1.9);
+  // Bảng hiệu ĐỨNG nhỏ cạnh sofa (phía tây), hơi xoay về phía khách tới.
   const signCanvas = document.createElement('canvas');
   signCanvas.width = 640; signCanvas.height = 112;
   const sctx = signCanvas.getContext('2d');
@@ -1402,13 +1403,18 @@ welfareAv.group.rotation.y = 0; // mặt model là -z: đứng ở tường nam 
   sctx.fillText('TRỢ CẤP XÃ HỘI', 320, 58);
   const signTex = new THREE.CanvasTexture(signCanvas);
   signTex.encoding = THREE.sRGBEncoding;
-  const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.32), new THREE.MeshBasicMaterial({ map: signTex }));
-  sign.position.set(WELFARE_POS.x, 0.66, 17.15 - 0.36);
-  sign.rotation.y = Math.PI; // mặt trước quầy hướng ra sảnh (-z)
-  desk.add(sign);
-  scene.add(desk);
-  contact(WELFARE_POS.x, 17.15, 2.6, 1.7);
-  contact(WELFARE_POS.x, WELFARE_POS.z, 1.6, 1.2);
+  const signG = new THREE.Group();
+  signG.position.set(12.1, 0, 15.05);
+  signG.rotation.y = 0.5;
+  box(1.6, 0.62, 0.06, mat(0x2c2119, 0.8), 0, 0.78, 0, signG);
+  box(0.07, 0.5, 0.07, mat(0x5d4630, 0.8), -0.62, 0.25, 0, signG);
+  box(0.07, 0.5, 0.07, mat(0x5d4630, 0.8), 0.62, 0.25, 0, signG);
+  const signFace = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.27), new THREE.MeshBasicMaterial({ map: signTex }));
+  signFace.position.set(0, 0.78, -0.04);
+  signFace.rotation.y = Math.PI; // mặt chữ hướng ra sảnh (-z)
+  signG.add(signFace);
+  scene.add(signG);
+  contact(12.1, 15.05, 1.7, 0.8);
 }
 
 /* ============ Toast thông báo ngắn ============ */
@@ -1692,7 +1698,7 @@ const INTERACTABLES = [
   { type: 'closet', x: -17.55, z: -13.8, label: '🧰 E · Kho dụng cụ' },
   { type: 'may', x: MAY_POS.x, z: MAY_POS.z, label: '💬 E · Nói chuyện với Mây' },
   { type: 'incense', x: INCENSE_POS.x, z: INCENSE_POS.z, label: '🪔 E · Dâng hương' },
-  { type: 'welfare', x: WELFARE_POS.x, z: 16.7, label: '🤝 E · Trợ cấp xã hội' },
+  { type: 'welfare', x: WELFARE_POS.x, z: 14.9, label: '🤝 E · Trợ cấp xã hội' },
 ];
 function nearestInteractable() {
   if (state.sitting) return { type: 'stand', label: '🚶 E · Đứng dậy' };
@@ -1764,12 +1770,12 @@ function renderBookFan() {
     const sel = i === selBook;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'book-card';
+    btn.className = 'book-card' + (sel ? ' sel' : '');
     btn.setAttribute('aria-label', 'Sách ' + b.title);
     btn.style.background = b.bg;
     btn.style.color = b.ink;
     btn.style.borderLeft = `5px solid ${b.accent}`;
-    btn.style.transform = `translateX(calc(-50% + ${spread * 2.6}px)) rotate(${spread}deg) translateY(${sel ? -22 : 0}px) scale(${sel ? 1.07 : 1})`;
+    btn.style.transform = `translateX(calc(-50% + ${spread * 2.6}px)) rotate(${spread}deg) translateY(${sel ? -10 : 0}px) scale(${sel ? 1.04 : 1})`;
     btn.style.zIndex = sel ? 30 : 10 + i;
     const glyph = document.createElement('span');
     glyph.className = 'book-glyph'; glyph.style.color = b.accent; glyph.textContent = b.glyph;
@@ -1790,8 +1796,21 @@ function renderBookFan() {
     fan.appendChild(btn);
   });
 }
-function openShelf() { shelfOpen = true; closeReader(true); renderBookFan(); shelfOverlay.style.display = 'flex'; }
-function closeShelf() { shelfOpen = false; closeReader(true); shelfOverlay.style.display = 'none'; }
+function openShelf() {
+  shelfOpen = true;
+  closeReader(true);
+  renderBookFan();
+  shelfOverlay.style.display = 'flex';
+  // Nâng joystick lên trên overlay để gạt chọn sách được trên mobile
+  // (overlay z-index 40 phủ kín màn hình, joystick mặc định nằm dưới).
+  joyEl.style.zIndex = '45';
+}
+function closeShelf() {
+  shelfOpen = false;
+  closeReader(true);
+  shelfOverlay.style.display = 'none';
+  joyEl.style.zIndex = '';
+}
 
 /* ---- Trình đọc sách: cuốn sách mở 2 trang trong cùng overlay kệ ----
    Trang TRÁI: bìa trong (tiêu đề/sub/glyph). Trang PHẢI: nội dung trang
@@ -1821,6 +1840,7 @@ function renderReaderPage() {
   readerText.parentElement.classList.toggle('page-single', single);
 }
 function openReader(i) {
+  if (readerCloseTimer) { clearTimeout(readerCloseTimer); readerCloseTimer = null; }
   readerBook = i;
   readerPage = 0;
   flipping = false;
@@ -1835,14 +1855,35 @@ function openReader(i) {
   readerOpen = true;
   bookFan.style.display = 'none';
   bookReader.style.display = 'block';
+  // Animation MỞ sách: 2 trang bắt đầu ở tư thế gập quanh gáy (class
+  // 'folded' trong style.css) rồi bung mở trong ~300ms — chỉ transform +
+  // opacity, không thư viện.
+  bookReader.classList.add('folded');
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    bookReader.classList.remove('folded');
+  }));
 }
+let readerCloseTimer = null;
 function closeReader(silent) {
   readerOpen = false;
   flipping = false;
   flipPageEl.style.display = 'none';
-  bookReader.style.display = 'none';
-  if (!silent) bookFan.style.display = 'block';
-  else bookFan.style.display = '';
+  if (readerCloseTimer) { clearTimeout(readerCloseTimer); readerCloseTimer = null; }
+  if (silent) {
+    bookReader.classList.remove('folded');
+    bookReader.style.display = 'none';
+    bookFan.style.display = '';
+    return;
+  }
+  // Animation GẬP sách: 2 trang gập lại quanh gáy (~290ms) rồi mới ẩn
+  // hẳn và hiện lại quạt chọn sách.
+  bookReader.classList.add('folded');
+  readerCloseTimer = setTimeout(() => {
+    readerCloseTimer = null;
+    bookReader.style.display = 'none';
+    bookReader.classList.remove('folded');
+    bookFan.style.display = 'block';
+  }, 290);
 }
 function flipPage(dir) {
   if (!readerOpen || flipping) return;
@@ -1885,6 +1926,31 @@ addEventListener('keydown', (e) => {
   if (!readerOpen) return;
   if (e.key === 'ArrowRight') { flipPage(1); state.keys.delete('arrowright'); }
   else if (e.key === 'ArrowLeft') { flipPage(-1); state.keys.delete('arrowleft'); }
+});
+/* ---- Điều hướng quạt sách bằng phím (khi kệ mở, chưa mở cuốn nào) ----
+   A/D và ◀/▶ bước chọn 1 cuốn; W/S cũng bước (W = tiến, S = lùi); Enter
+   hoặc E mở cuốn đang chọn. Nhân vật không bị di chuyển bởi các phím này:
+   vòng lặp chính khóa vector di chuyển khi shelfOpen. Riêng phím E phải
+   gỡ cờ input.interact ngay tại đây (handler này chạy SAU onKey) để vòng
+   lặp không hiểu nhầm thành lệnh "đóng overlay". Joystick điều hướng
+   quạt nằm trong vòng lặp chính (đọc joyVec + chống dội 260ms). */
+let lastJoyStep = 0;
+function stepBook(dir) {
+  const next = Math.max(0, Math.min(BOOKS.length - 1, selBook + dir));
+  if (next === selBook) return;
+  selBook = next;
+  renderBookFan();
+}
+addEventListener('keydown', (e) => {
+  if (!shelfOpen || readerOpen) return;
+  const target = e.target;
+  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
+  const k = e.key.toLowerCase();
+  if (k === 'a' || k === 'arrowleft') stepBook(-1);
+  else if (k === 'd' || k === 'arrowright') stepBook(1);
+  else if (k === 'w' || k === 'arrowup') stepBook(1);
+  else if (k === 's' || k === 'arrowdown') stepBook(-1);
+  else if (k === 'enter' || k === 'e') { input.interact = false; openReader(selBook); }
 });
 function openCloset() { closetOpen = true; closetOverlay.style.display = 'flex'; }
 function closeCloset() { closetOpen = false; closetOverlay.style.display = 'none'; }
@@ -2395,8 +2461,16 @@ function loop(now) {
   if (state.keys.has('s') || state.keys.has('arrowdown')) iz += 1;
   if (state.keys.has('a') || state.keys.has('arrowleft')) ix -= 1;
   if (state.keys.has('d') || state.keys.has('arrowright')) ix += 1;
-  // Cutscene dâng hương: khóa di chuyển + nhảy cho tới khi trả điều khiển.
-  if (cutscene) { ix = 0; iz = 0; input.jump = false; }
+  // Khóa di chuyển + nhảy khi: cutscene dâng hương đang chạy, hoặc overlay
+  // kệ sách / kho dụng cụ / trợ cấp đang mở — lúc đó WASD + joystick chỉ
+  // phục vụ giao diện overlay, TUYỆT ĐỐI không đẩy nhân vật đi.
+  if (cutscene || shelfOpen || closetOpen || welfareOpen) { ix = 0; iz = 0; input.jump = false; }
+  // Joystick điều hướng quạt sách: gạt ngang quá ngưỡng 0.55 thì bước
+  // chọn 1 cuốn, chống dội 260ms mỗi bước (giữ gạt = bước tiếp theo nhịp).
+  if (shelfOpen && !readerOpen && Math.abs(joyVec.x) > 0.55 && now - lastJoyStep > 260) {
+    lastJoyStep = now;
+    stepBook(joyVec.x > 0 ? 1 : -1);
+  }
 
   const ground = groundHeight(state.pos.x, state.pos.z);
   const onGround = state.pos.y <= ground + 0.001;
@@ -2480,9 +2554,14 @@ function loop(now) {
     if (it) sitBtn.textContent = (it.type === 'may' && mayBusyOther) ? '💬 Mây đang trò chuyện' : it.label;
   }
 
-  // Mây + nhân viên trợ cấp: pose thở nhẹ tại chỗ
+  // Mây: pose thở nhẹ tại chỗ. Nhân viên trợ cấp: pose NGỒI (gập chân như
+  // người chơi ngồi ghế) + ngả lưng nhẹ ra sau cho chễm chệ — poseNpc reset
+  // group.rotation.x mỗi lần gọi nên độ ngả phải đặt SAU poseNpc.
   poseNpc(mayAv, 'idle', t, false);
-  poseNpc(welfareAv, 'idle', t, false);
+  poseNpc(welfareAv, 'rest', t, false);
+  welfareAv.group.rotation.x = -0.09;
+  welfareAv.armL.rotation.x = -0.42;
+  welfareAv.armR.rotation.x = -0.42;
   if (myMaySession && !mayAwaySent && room
     && Math.hypot(state.pos.x - MAY_POS.x, state.pos.z - MAY_POS.z) > 3.4) {
     room.send('npc:away', {});
