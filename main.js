@@ -1641,6 +1641,8 @@ loginForm.addEventListener('submit', async (e) => {
     authToken = data.token; // chỉ giữ trong RAM của trang, không lưu bền
     myName = data.displayName || username;
     myRole = data.role || 'member';
+    myCanTrade = data.canTrade === true;
+    applyTradePerm();
     if (document.activeElement) document.activeElement.blur();
     // Tài khoản Telegram chưa có tên hiển thị: qua màn hình chọn tên bắt
     // buộc trước, server cũng chặn join tới khi đặt xong.
@@ -1707,6 +1709,8 @@ async function quickLogin(username) {
     authToken = data.token; // chỉ giữ trong RAM của trang, không lưu bền
     myName = data.displayName || username;
     myRole = data.role || 'member';
+    myCanTrade = data.canTrade === true;
+    applyTradePerm();
     if (document.activeElement) document.activeElement.blur();
     await connect();
   } catch (err) {
@@ -1794,6 +1798,19 @@ async function connect() {
       feedStatus = msg.status || {};
     });
     room.onMessage('tradeError', (msg) => { tpMsg.textContent = msg.msg || 'Lỗi lệnh'; });
+    // Sổ paper + vị thế riêng của tài khoản DB (server gửi khi join và mỗi
+    // khi có biến động: mở/đóng lệnh, trợ cấp).
+    room.onMessage('trade:account', (msg) => {
+      if (!msg) return;
+      myPaper = {
+        balance: +msg.balance || 0, pnl: +msg.pnl || 0, floating: +msg.floating || 0,
+      };
+      renderPaperSummary();
+    });
+    room.onMessage('trade:positions', (msg) => {
+      myPositions = (msg && msg.positions) || [];
+      renderMyPositions();
+    });
     room.onMessage('chat', (msg) => addChatMessage(msg));
     room.onMessage('chatHistory', (msg) => {
       chatList.innerHTML = '';
@@ -2218,13 +2235,216 @@ function openLayer(name) {
   refreshLayerChrome();
 }
 
-/* ============ Panel trade (giữ nguyên của bản multiplayer) ============ */
+/* ============ Panel trade ============
+   Quyền trade theo TÀI KHOẢN: chỉ tài khoản đăng ký bằng Telegram (DB)
+   mới trade được — server kiểm tra lại mọi lệnh, client chỉ hiện/ẩn theo
+   cờ canTrade trong response /login. Tài khoản DB trade XAUUSD bằng sổ
+   paper riêng trong DB (server gửi 'trade:account' + 'trade:positions');
+   tài khoản cứng thấy panel ở trạng thái tạm tắt như trước.
+   SL/TP: 2 chế độ nhập (theo GIÁ | theo PnL $) — client luôn quy đổi về
+   GIÁ trước khi gửi (dùng TradeMath dùng chung với server), server làm
+   việc bằng giá và tự kiểm tra lại. */
+const TM = window.TradeMath;
 const tpMsg = document.getElementById('tp-msg');
 const proToggle = document.getElementById('pro-toggle');
 proToggle.addEventListener('change', () => { if (room) room.send('setPro', { pro: proToggle.checked }); tpMsg.textContent = ''; });
 document.getElementById('tp-buy').addEventListener('click', () => sendOrder('BUY'));
 document.getElementById('tp-sell').addEventListener('click', () => sendOrder('SELL'));
 document.getElementById('tp-reset').addEventListener('click', () => { if (room) room.send('resetPaper', {}); });
+
+let myCanTrade = false;   // từ response /login (true chỉ với tài khoản DB)
+let myPaper = null;       // { balance, pnl, floating } — sổ paper của mình
+let myPositions = [];     // vị thế của mình (server gửi qua trade:positions)
+let slTpMode = 'price';   // 'price' | 'pnl'
+let lastXauPrice = 0;     // giá XAUUSD mới nhất từ state (vòng 2Hz cập nhật)
+
+const tpLotsEl = document.getElementById('tp-lots');
+const tpSlEl = document.getElementById('tp-sl');
+const tpTpEl = document.getElementById('tp-tp');
+
+function tpLotValue() {
+  const n = TM ? TM.normalizeLots(parseFloat(tpLotsEl.value)) : null;
+  return n === null ? 0.01 : n;
+}
+function stepLot(delta) {
+  const next = TM ? TM.normalizeLots(tpLotValue() + delta) : 0.01;
+  tpLotsEl.value = (next === null ? 0.01 : next).toFixed(2);
+  updateSlTpPreview();
+}
+document.getElementById('tp-lot-minus').addEventListener('click', () => stepLot(-0.01));
+document.getElementById('tp-lot-plus').addEventListener('click', () => stepLot(0.01));
+tpLotsEl.addEventListener('change', () => {
+  tpLotsEl.value = tpLotValue().toFixed(2);
+  updateSlTpPreview();
+});
+tpLotsEl.addEventListener('input', updateSlTpPreview);
+tpSlEl.addEventListener('input', updateSlTpPreview);
+tpTpEl.addEventListener('input', updateSlTpPreview);
+
+const tpModePriceBtn = document.getElementById('tp-mode-price');
+const tpModePnlBtn = document.getElementById('tp-mode-pnl');
+function setSlTpMode(mode) {
+  slTpMode = mode;
+  tpModePriceBtn.classList.toggle('on', mode === 'price');
+  tpModePnlBtn.classList.toggle('on', mode === 'pnl');
+  document.getElementById('tp-sl-label').textContent = mode === 'price' ? 'SL (giá)' : 'SL (lỗ tối đa $)';
+  document.getElementById('tp-tp-label').textContent = mode === 'price' ? 'TP (giá)' : 'TP (lãi mục tiêu $)';
+  updateSlTpPreview();
+}
+tpModePriceBtn.addEventListener('click', () => setSlTpMode('price'));
+tpModePnlBtn.addEventListener('click', () => setSlTpMode('pnl'));
+
+// Đọc 1 ô nhập SL/TP: trống/không hợp lệ -> null.
+function tpParse(el) {
+  const v = parseFloat(el.value);
+  return isFinite(v) && v > 0 ? v : null;
+}
+
+// Quy đổi SL/TP người dùng đang nhập -> GIÁ cho một hướng lệnh cụ thể.
+// Chế độ giá: dùng thẳng. Chế độ PnL: SL = mức lỗ $ tối đa, TP = mức lãi $
+// mục tiêu -> giá qua TradeMath (công thức khớp server).
+function slTpPricesFor(side) {
+  const lots = tpLotValue();
+  const slIn = tpParse(tpSlEl);
+  const tpIn = tpParse(tpTpEl);
+  if (slTpMode === 'price') return { sl: slIn, tp: tpIn };
+  if (!lastXauPrice) return { sl: null, tp: null };
+  return {
+    sl: slIn === null ? null : TM.slPriceFromPnl(side, lastXauPrice, lots, slIn),
+    tp: tpIn === null ? null : TM.tpPriceFromPnl(side, lastXauPrice, lots, tpIn),
+  };
+}
+
+// Khung xem trước: luôn hiện CẢ HAI mặt quy đổi cho CẢ buy lẫn sell để
+// người dùng thấy trước khi bấm — chế độ giá thì hiện $ tương ứng, chế độ
+// PnL thì hiện giá tương ứng.
+function updateSlTpPreview() {
+  const box = document.getElementById('tp-preview');
+  if (!box || !TM) return;
+  if (!lastXauPrice) { box.textContent = 'Đang chờ giá XAUUSD…'; return; }
+  const lots = tpLotValue();
+  const slIn = tpParse(tpSlEl);
+  const tpIn = tpParse(tpTpEl);
+  if (slIn === null && tpIn === null) {
+    box.textContent = 'Không đặt SL/TP — lệnh chạy tới khi bạn đóng tay.';
+    return;
+  }
+  const line = (side) => {
+    if (slTpMode === 'price') {
+      const parts = [];
+      if (slIn !== null) parts.push(`SL ${fmtPrice('XAUUSD', slIn)} (${money(TM.pnlAtPrice(side, lastXauPrice, lots, slIn))})`);
+      if (tpIn !== null) parts.push(`TP ${fmtPrice('XAUUSD', tpIn)} (${money(TM.pnlAtPrice(side, lastXauPrice, lots, tpIn))})`);
+      return parts.join(' · ');
+    }
+    const { sl, tp } = slTpPricesFor(side);
+    const parts = [];
+    if (sl !== null) parts.push(`SL ${fmtPrice('XAUUSD', sl)}`);
+    if (tp !== null) parts.push(`TP ${fmtPrice('XAUUSD', tp)}`);
+    return parts.join(' · ');
+  };
+  box.innerHTML = '';
+  const mk = (label, cls, side) => {
+    const div = document.createElement('div');
+    const b = document.createElement('b');
+    b.className = cls; b.textContent = label;
+    div.append(b, document.createTextNode(' ' + line(side)));
+    return div;
+  };
+  box.append(mk('Nếu BUY:', 'buy', 'BUY'), mk('Nếu SELL:', 'sell', 'SELL'));
+}
+
+// Áp quyền trade lên panel: tài khoản DB -> ẩn Pro toggle + Reset (không
+// thuộc sổ của họ), mở mọi nút; tài khoản khác -> khóa như trạng thái tắt.
+function applyTradePerm() {
+  const off = !myCanTrade;
+  document.getElementById('tp-off').style.display = off ? 'block' : 'none';
+  document.getElementById('pro-toggle-wrap').style.display = off ? '' : 'none';
+  document.getElementById('tp-reset').style.display = off ? '' : 'none';
+  for (const id of ['tp-buy', 'tp-sell', 'tp-lot-minus', 'tp-lot-plus', 'tp-mode-price', 'tp-mode-pnl']) {
+    document.getElementById(id).disabled = off;
+  }
+  for (const el of [tpLotsEl, tpSlEl, tpTpEl]) el.disabled = off;
+  if (off) renderPaperSummary();
+}
+applyTradePerm(); // trạng thái ban đầu: chưa đăng nhập -> panel ở chế độ tắt
+
+function renderPaperSummary() {
+  const bal = document.getElementById('tp-balance');
+  const fl = document.getElementById('tp-floating');
+  const tot = document.getElementById('tp-totalpnl');
+  if (!myCanTrade || !myPaper) {
+    bal.textContent = fl.textContent = tot.textContent = '—';
+    return;
+  }
+  bal.textContent = money(myPaper.balance);
+  fl.textContent = money(myPaper.floating);
+  fl.className = myPaper.floating >= 0 ? 'up' : 'down';
+  tot.textContent = money(myPaper.pnl);
+  tot.className = myPaper.pnl >= 0 ? 'up' : 'down';
+}
+
+// Vẽ danh sách vị thế CỦA MÌNH (tài khoản DB): cấu trúc dựng lại khi tập
+// vị thế đổi; giá/PnL trực tiếp cập nhật tại chỗ trong vòng 2Hz.
+function renderMyPositions() {
+  const box = document.getElementById('positions');
+  if (!myCanTrade) return; // tài khoản cứng: vòng 2Hz vẽ vị thế dùng chung như cũ
+  box.innerHTML = '';
+  if (!myPositions.length) {
+    box.innerHTML = '<div style="color:#cbb894;padding:4px 2px">Chưa có vị thế mở</div>';
+    return;
+  }
+  for (const p of myPositions) {
+    const row = document.createElement('div');
+    row.className = 'pos';
+    row.dataset.tradeId = String(p.id);
+    const main = document.createElement('div');
+    main.className = 'pos-main';
+    const side = document.createElement('span');
+    side.className = 'side-' + p.side; side.textContent = p.side;
+    const info = document.createElement('span');
+    info.textContent = `${p.symbol} ${(+p.lots).toFixed(2)} @ ${fmtPrice(p.symbol, p.entry)}`;
+    const pnl = document.createElement('span');
+    pnl.className = 'pos-pnl';
+    main.append(side, info, pnl);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'pos-close';
+    btn.textContent = 'Đóng';
+    btn.addEventListener('click', () => {
+      if (room) room.send('closePosition', { id: p.id });
+    });
+    const sub = document.createElement('div');
+    sub.className = 'pos-sub';
+    const bits = [];
+    if (p.sl) bits.push('SL ' + fmtPrice(p.symbol, p.sl));
+    if (p.tp) bits.push('TP ' + fmtPrice(p.symbol, p.tp));
+    sub.textContent = bits.length ? bits.join(' · ') : 'Không đặt SL/TP';
+    const cur = document.createElement('span');
+    cur.className = 'pos-cur';
+    sub.append(document.createTextNode(' · Giá hiện tại: '), cur);
+    row.append(main, btn, sub);
+    box.appendChild(row);
+  }
+  updateMyPositionsLive();
+}
+
+// Cập nhật giá hiện tại + PnL trực tiếp cho từng dòng vị thế của mình.
+function updateMyPositionsLive() {
+  if (!myCanTrade || !TM || !lastXauPrice) return;
+  const box = document.getElementById('positions');
+  for (const p of myPositions) {
+    const row = box.querySelector(`[data-trade-id="${p.id}"]`);
+    if (!row) continue;
+    const pnl = TM.pnl(p.side, p.lots, p.entry, lastXauPrice);
+    const pnlEl = row.querySelector('.pos-pnl');
+    if (pnlEl) {
+      pnlEl.textContent = money(pnl);
+      pnlEl.className = 'pos-pnl ' + (pnl >= 0 ? 'pnl-up' : 'pnl-down');
+    }
+    const cur = row.querySelector('.pos-cur');
+    if (cur) cur.textContent = fmtPrice(p.symbol, lastXauPrice);
+  }
+}
 
 /* ---- Panel Pro: đóng/mở bằng nút nổi "📈 Pro" + nút ✕ trong panel ----
    Mặc định: desktop MỞ như trước; điện thoại (<=700px) ĐÓNG — chỉ hiện
@@ -2255,12 +2475,16 @@ document.getElementById('acc-summary').addEventListener('click', () => {
 });
 function sendOrder(side) {
   if (!room) return;
-  if (room.state && room.state.tradingEnabled !== true) { tpMsg.textContent = 'Giao dịch đang tạm tắt'; return; }
-  if (!proToggle.checked) { tpMsg.textContent = 'Hãy bật Pro mode trước'; return; }
-  room.send('placeOrder', {
-    symbol: document.getElementById('tp-symbol').value,
-    side, lots: parseFloat(document.getElementById('tp-lots').value) || 0.01,
-  });
+  if (!myCanTrade) { tpMsg.textContent = 'Giao dịch đang tạm tắt'; return; }
+  if (!lastXauPrice) { tpMsg.textContent = 'Đang chờ giá XAUUSD…'; return; }
+  const lots = tpLotValue();
+  // Luôn gửi SL/TP dưới dạng GIÁ đã quy đổi (kể cả khi nhập theo PnL $);
+  // kiểm tra phía đúng/sai ngay tại client, server kiểm tra lại lần nữa.
+  const { sl, tp } = slTpPricesFor(side);
+  const invalid = TM ? TM.validateSlTp(side, lastXauPrice, sl, tp) : null;
+  if (invalid) { tpMsg.textContent = invalid; return; }
+  tpMsg.textContent = '';
+  room.send('placeOrder', { symbol: 'XAUUSD', side, lots, sl, tp });
 }
 
 /* ============ Chat sảnh (theo thiết kế bản Single) ============ */
@@ -2721,39 +2945,56 @@ setInterval(() => {
   // PnL cá nhân của chính mình -> nhãn tên trên đầu avatar của mình.
   const selfP = st.players && room.sessionId ? st.players.get(room.sessionId) : null;
   if (selfP && me && me.av.pnlTag) me.av.pnlTag.setPnl(selfP.pnl);
-  document.getElementById('tp-price').textContent = fmtPrice(document.getElementById('tp-symbol').value,
-    { XAUUSD: st.priceXAU, EURUSD: st.priceEUR, BTCUSD: st.priceBTC }[document.getElementById('tp-symbol').value]);
+  // Panel trade giờ chỉ còn XAUUSD (tài khoản DB) — giá trực tiếp + giá
+  // trên 2 nút BUY/SELL đi theo state của phòng.
+  lastXauPrice = st.priceXAU || 0;
+  const priceTxt = fmtPrice('XAUUSD', lastXauPrice);
+  document.getElementById('tp-price').textContent = priceTxt;
+  document.getElementById('tp-buy-price').textContent = lastXauPrice ? priceTxt : '';
+  document.getElementById('tp-sell-price').textContent = lastXauPrice ? priceTxt : '';
+  // Hàng tài khoản trên cùng: tài khoản DB hiện SỔ PAPER RIÊNG (số dư +
+  // thả nổi trực tiếp); tài khoản cứng giữ số liệu phòng dùng chung như cũ.
   const bal = document.getElementById('acc-balance'), eq = document.getElementById('acc-equity'), pn = document.getElementById('acc-pnl');
-  bal.textContent = money(st.balance); eq.textContent = money(st.equity);
-  const open = st.equity - st.balance;
-  pn.textContent = money(open); pn.className = open >= 0 ? 'up' : 'down';
-  // Dòng tóm tắt thu gọn (điện thoại) đi cùng số liệu chi tiết
   const sumBal = document.getElementById('acc-sum-balance'), sumPn = document.getElementById('acc-sum-pnl');
-  sumBal.textContent = money(st.balance);
-  sumPn.textContent = money(open); sumPn.className = open >= 0 ? 'up' : 'down';
-  // Giao dịch tạm tắt (server báo qua state.tradingEnabled): khóa nút
-  // BUY/SELL + nút đóng vị thế, hiện dòng thông báo. Reset TK vẫn dùng được.
-  // LƯU Ý: schema bỏ qua field boolean=false khi đồng bộ nên phải hiểu
-  // "khác true" (false hoặc chưa có) là đang tắt — tắt là mặc định.
-  const tradingOff = st.tradingEnabled !== true;
-  document.getElementById('tp-off').style.display = tradingOff ? 'block' : 'none';
-  document.getElementById('tp-buy').disabled = tradingOff;
-  document.getElementById('tp-sell').disabled = tradingOff;
-  const box = document.getElementById('positions');
-  let html = '';
+  if (myCanTrade && myPaper) {
+    let floating = 0;
+    if (TM && lastXauPrice) {
+      for (const p of myPositions) floating += TM.pnl(p.side, p.lots, p.entry, lastXauPrice);
+    }
+    myPaper.floating = TM ? TM.round2(floating) : floating;
+    bal.textContent = money(myPaper.balance);
+    eq.textContent = money(myPaper.balance + myPaper.floating);
+    pn.textContent = money(myPaper.floating); pn.className = myPaper.floating >= 0 ? 'up' : 'down';
+    sumBal.textContent = money(myPaper.balance);
+    sumPn.textContent = money(myPaper.floating); sumPn.className = myPaper.floating >= 0 ? 'up' : 'down';
+    renderPaperSummary();
+    updateMyPositionsLive();
+  } else {
+    bal.textContent = money(st.balance); eq.textContent = money(st.equity);
+    const open = st.equity - st.balance;
+    pn.textContent = money(open); pn.className = open >= 0 ? 'up' : 'down';
+    sumBal.textContent = money(st.balance);
+    sumPn.textContent = money(open); sumPn.className = open >= 0 ? 'up' : 'down';
+    // Tài khoản không có quyền trade: danh sách vị thế dùng chung (chỉ
+    // xem; bấm Đóng server cũng từ chối) — giữ hành vi cũ.
+    const box = document.getElementById('positions');
+    let html = '';
+    st.positions.forEach((p) => {
+      html += `<div class="pos"><span class="side-${p.side}">${p.side}</span> ${p.symbol} ${p.lots} @ ${fmtPrice(p.symbol, p.entry)}
+        <span class="${p.pnl >= 0 ? 'pnl-up' : 'pnl-down'}">${money(p.pnl)}</span>
+        <span style="color:#cbb894">${p.owner}</span><button data-close="${p.id}">Đóng</button></div>`;
+    });
+    box.innerHTML = html || '<div style="color:#cbb894;padding:4px 2px">Chưa có vị thế mở</div>';
+    box.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => {
+      if (!proToggle.checked) { tpMsg.textContent = 'Hãy bật Pro mode trước'; return; }
+      room.send('closePosition', { id: b.getAttribute('data-close') });
+    }));
+  }
+  updateSlTpPreview();
   const bySymbol = { XAUUSD: [], EURUSD: [], BTCUSD: [] };
   st.positions.forEach((p) => {
     bySymbol[p.symbol].push({ entry: p.entry, pnl: p.pnl, side: p.side, lots: p.lots, owner: p.owner });
-    html += `<div class="pos"><span class="side-${p.side}">${p.side}</span> ${p.symbol} ${p.lots} @ ${fmtPrice(p.symbol, p.entry)}
-      <span class="${p.pnl >= 0 ? 'pnl-up' : 'pnl-down'}">${money(p.pnl)}</span>
-      <span style="color:#cbb894">${p.owner}</span><button data-close="${p.id}"${tradingOff ? ' disabled' : ''}>Đóng</button></div>`;
   });
-  box.innerHTML = html || '<div style="color:#cbb894;padding:4px 2px">Chưa có vị thế mở</div>';
-  box.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => {
-    if (tradingOff) { tpMsg.textContent = 'Giao dịch đang tạm tắt'; return; }
-    if (!proToggle.checked) { tpMsg.textContent = 'Hãy bật Pro mode trước'; return; }
-    room.send('closePosition', { id: b.getAttribute('data-close') });
-  }));
   for (const s of SYMBOLS) drawChart(s, candleData[s], { XAUUSD: st.priceXAU, EURUSD: st.priceEUR, BTCUSD: st.priceBTC }[s], bySymbol[s]);
 }, 500);
 

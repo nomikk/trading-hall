@@ -8,6 +8,7 @@ const { HallRoom } = require('./hallRoom');
 const accounts = require('./accounts');
 const { db, initDb } = require('./db');
 const dbAccounts = require('./dbAccounts');
+const paperLedger = require('./paperLedger');
 const telegramBot = require('./telegramBot');
 const feedback = require('./feedback');
 const npcBridge = require('./npcBridge');
@@ -42,10 +43,24 @@ app.post('/login', async (req, res) => {
     return res.status(400).json({ error: 'Dữ liệu đăng nhập không hợp lệ' });
   }
   const hard = accounts.login(username, password);
-  if (hard) return res.json(hard);
+  // canTrade: chỉ tài khoản DB (Telegram) được giao dịch paper.
+  if (hard) return res.json({ ...hard, canTrade: false });
   try {
     const viaDb = await dbAccounts.verifyLogin(username, password);
-    if (viaDb) return res.json(viaDb);
+    if (viaDb) {
+      // Kích hoạt sổ paper bền ngay ở lần đăng nhập web đầu tiên (cấp 500)
+      // + kiểm tra trợ cấp — không chặn đăng nhập nếu sổ lỗi.
+      try {
+        const accRow = await db.getAccountByUsername(username.toLowerCase());
+        if (accRow) {
+          await paperLedger.ensure(accRow.id);
+          await paperLedger.checkRescue(accRow.id);
+        }
+      } catch (e) {
+        console.error('[login] kích hoạt sổ paper lỗi:', e.message);
+      }
+      return res.json({ ...viaDb, canTrade: true });
+    }
   } catch (e) {
     console.error('[login] tra DB lỗi:', e.message);
   }
@@ -69,7 +84,7 @@ app.post('/quick-login', (req, res) => {
   }
   const result = accounts.createSession(username);
   if (!result) return res.status(401).json({ error: 'Đăng nhập nhanh thất bại' });
-  res.json(result);
+  res.json({ ...result, canTrade: false });
 });
 
 // Token phiên: ưu tiên header X-Auth-Token, dự phòng body.token.
@@ -164,6 +179,43 @@ app.post('/set-display-name', async (req, res) => {
     if (e.code === 'ALREADY_SET') return res.status(409).json({ error: 'Tài khoản đã có tên hiển thị và không đổi được' });
     console.error('[set-display-name] lỗi:', e.message);
     return res.status(500).json({ error: 'Đặt tên thất bại, thử lại sau' });
+  }
+});
+
+// --- Quản trị tài khoản DB (chỉ admin): xem danh sách + xóa/reset ---
+// GET: metadata tài khoản DB (TUYỆT ĐỐI không kèm password_hash) để Muse/
+// Diego đối chiếu. DELETE /admin/db-accounts/:id: xóa tài khoản VÀ toàn bộ
+// dữ liệu gắn theo (sổ paper, lệnh/vị thế, sự kiện) — dùng khi cần cho
+// người dùng đăng ký lại từ đầu qua bot. Tài khoản cứng (admin/test) không
+// nằm trong DB nên không xóa qua đường này được.
+app.get('/admin/db-accounts', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  try {
+    const rows = await db.listAccounts();
+    res.json(rows.map((a) => ({
+      id: a.id, tg_id: a.tg_id, tg_username: a.tg_username,
+      login_username: a.login_username, display_name: a.display_name,
+      created_at: a.created_at,
+    })));
+  } catch (e) {
+    console.error('[admin] list db-accounts lỗi:', e.message);
+    res.status(500).json({ error: 'Đọc danh sách thất bại' });
+  }
+});
+
+app.delete('/admin/db-accounts/:id', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    return res.status(400).json({ error: 'ID tài khoản không hợp lệ' });
+  }
+  try {
+    const ok = await db.deleteAccount(id);
+    if (!ok) return res.status(404).json({ error: 'Không thấy tài khoản DB này' });
+    res.json({ ok: true, deletedId: id });
+  } catch (e) {
+    console.error('[admin] delete db-account lỗi:', e.message);
+    res.status(500).json({ error: 'Xóa tài khoản thất bại' });
   }
 });
 

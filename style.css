@@ -56,7 +56,7 @@ html, body { height: 100%; overflow: hidden; background: #241b12; font-family: -
   position: absolute; z-index: 28;
   right: calc(env(safe-area-inset-right, 0px) + 12px);
   top: calc(env(safe-area-inset-top, 0px) + 96px);
-  width: 264px; max-height: calc(100dvh - 200px); overflow-y: auto;
+  width: min(308px, calc(100vw - 24px)); max-height: calc(100dvh - 200px); overflow-y: auto;
   background: rgba(36, 27, 18, .92); border: 1px solid #6b543a; border-radius: 12px; padding: 10px 12px;
   font-size: 13px;
 }
@@ -108,6 +108,64 @@ button.ghost { background: transparent; border: 1px solid #6b543a !important; co
 .pos .side-SELL { color: #f6465d; font-weight: 700; }
 .pos button { margin-left: auto; background: #4a3a26; color: #f3e9d7; border: 0; border-radius: 6px; padding: 3px 8px; cursor: pointer; }
 .pnl-up { color: #0ecb81; } .pnl-down { color: #f6465d; }
+
+/* ---- Panel trade mới: giá trực tiếp, tóm tắt sổ, lot +/-, SL/TP 2 chế độ ---- */
+.tp-price-row { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
+.tp-sym { font-weight: 800; letter-spacing: .4px; color: #f3e9d7; }
+.tp-price-row #tp-price { margin-left: 0; font-size: 19px; font-weight: 800; }
+.tp-summary { display: flex; gap: 6px; margin-bottom: 8px; }
+.tp-sum {
+  flex: 1; background: rgba(23, 18, 8, .65); border: 1px solid #4a3a26; border-radius: 8px;
+  padding: 5px 7px; display: flex; flex-direction: column; gap: 1px; min-width: 0;
+}
+.tp-sum span { font-size: 10.5px; color: #cbb894; white-space: nowrap; }
+.tp-sum b { font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
+.tp-sum b.up { color: #0ecb81; } .tp-sum b.down { color: #f6465d; }
+.tp-lbl { font-size: 12px; color: #cbb894; font-weight: 700; }
+.tp-lot-row { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.tp-lot-row .tp-lbl { width: 44px; }
+.tp-lot-row button {
+  width: 44px; height: 40px; flex: 0 0 44px; border: 1px solid #6b543a; border-radius: 9px;
+  background: #4a3a26; color: #ffd98a; font-size: 20px; font-weight: 800; cursor: pointer; line-height: 1;
+}
+.tp-lot-row button:active { transform: scale(.94); }
+.tp-lot-row input {
+  flex: 1; min-width: 0; height: 40px; text-align: center; font-size: 15px; font-weight: 700;
+  background: #171208; color: #f3e9d7; border: 1px solid #6b543a; border-radius: 9px;
+  font-variant-numeric: tabular-nums;
+}
+.tp-sltp { margin-bottom: 8px; }
+.tp-mode-row { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.tp-mode-row .tp-lbl { width: 44px; }
+.tp-seg { display: flex; flex: 1; background: #171208; border: 1px solid #6b543a; border-radius: 9px; padding: 3px; gap: 3px; }
+.tp-seg button {
+  flex: 1; border: 0; border-radius: 7px; padding: 8px 0; font-size: 12.5px; font-weight: 700;
+  background: transparent; color: #cbb894; cursor: pointer;
+}
+.tp-seg button.on { background: #b98a4a; color: #241b12; }
+.tp-sltp-grid { display: flex; gap: 6px; }
+.tp-field { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.tp-field span { font-size: 11px; color: #cbb894; font-weight: 700; }
+.tp-field input {
+  width: 100%; box-sizing: border-box; height: 38px; padding: 0 8px; font-size: 14px;
+  background: #171208; color: #f3e9d7; border: 1px solid #6b543a; border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+}
+#tp-preview { margin-top: 6px; font-size: 11.5px; line-height: 1.5; color: #cbb894; font-variant-numeric: tabular-nums; }
+#tp-preview b.buy { color: #0ecb81; } #tp-preview b.sell { color: #f6465d; }
+.tp-actions { margin-bottom: 6px; }
+.tp-actions button {
+  min-height: 52px; font-size: 16px; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 1px; border-radius: 10px;
+}
+.tp-btn-price { font-size: 12px; font-weight: 600; opacity: .85; font-variant-numeric: tabular-nums; }
+#tp-reset { width: 100%; padding: 8px 0; border-radius: 8px; cursor: pointer; font-size: 12.5px; margin-bottom: 6px; }
+.pos { flex-wrap: wrap; }
+.pos .pos-main { display: flex; gap: 6px; align-items: center; flex: 1; min-width: 0; flex-wrap: wrap; }
+.pos .pos-sub { width: 100%; font-size: 11px; color: #cbb894; font-variant-numeric: tabular-nums; }
+.pos button.pos-close {
+  min-height: 38px; padding: 6px 14px; font-size: 13px; font-weight: 700; border-radius: 8px;
+}
 
 #sit-btn {
   position: absolute; right: calc(env(safe-area-inset-right, 0px) + 18px); bottom: calc(env(safe-area-inset-bottom, 0px) + 110px); background: #b98a4a; color: #241b12; border: 0;
@@ -179,6 +237,16 @@ button.ghost { background: transparent; border: 1px solid #6b543a !important; co
 #name-box button:disabled { opacity: .55; }
 #name-error, #name-error3 { min-height: 16px; color: #f6465d; font-size: 12.5px; text-align: center; }
 .name-warn { font-size: 13.5px; line-height: 1.5; color: #ffd98a; text-align: center; }
+
+/* ---- Đăng ký bằng Telegram (trang đăng nhập) ---- */
+.tg-register { display: flex; flex-direction: column; gap: 5px; align-items: stretch; margin-top: 2px; }
+.tg-note { font-size: 11.5px; color: rgba(203, 184, 148, .85); text-align: center; line-height: 1.4; margin: 0; }
+.tg-btn {
+  display: block; text-align: center; text-decoration: none; cursor: pointer;
+  background: #229ed9; color: #fff; font-weight: 800; font-size: 14px;
+  border-radius: 10px; padding: 11px 10px; border: 1px solid #1b87bd;
+}
+.tg-btn:active { transform: scale(.98); }
 
 /* ---- Vào nhanh bằng tài khoản test ---- */
 .quick-divider {

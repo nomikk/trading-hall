@@ -47,10 +47,91 @@ function displayNameNorm(name) {
   return name.normalize('NFC').toLowerCase();
 }
 
+// Quy tắc TÊN ĐĂNG NHẬP TỰ CHỌN qua bot (Diego chốt 08/12/2026): chữ
+// thường [a-z0-9_], 5–32 ký tự. Sai định dạng -> { ok:false, reason } để bot
+// báo rõ + gợi ý biến thể.
+function validateUsernameFormat(raw) {
+  if (typeof raw !== 'string') return { ok: false, reason: 'format' };
+  const u = raw.trim();
+  if (u.length < 5 || u.length > 32) return { ok: false, reason: 'length' };
+  if (u !== u.toLowerCase()) return { ok: false, reason: 'case' };
+  if (!/^[a-z0-9_]+$/.test(u)) return { ok: false, reason: 'chars' };
+  return { ok: true, username: u };
+}
+
+// Gợi ý biến thể khi tên bị trùng/sai: hạ chữ thường + bỏ ký tự lạ, thiếu
+// độ dài thì đệm số, trùng thì thêm hậu tố số tăng dần.
+function suggestUsername(raw, taken) {
+  let base = String(raw || '').toLowerCase().replace(/[^a-z0-9_]/g, '');
+  if (base.length < 5) base = (base + '2026').slice(0, 32);
+  if (base.length > 32) base = base.slice(0, 32);
+  if (!taken || !taken.has(base)) return base;
+  for (let i = 2; i < 1000; i++) {
+    const cand = (base.slice(0, 32 - String(i).length)) + i;
+    if (!taken.has(cand)) return cand;
+  }
+  return base;
+}
+
 function createDbAccounts(db) {
   async function isUsernameTaken(loginUsername) {
     if (RESERVED_USERNAMES.has(loginUsername)) return true;
     return !!(await db.getAccountByUsername(loginUsername));
+  }
+
+  // Kiểm tra tên đăng nhập TỰ CHỌN: định dạng -> danh sách cấm -> đã dùng.
+  // Trả { ok:true, username } hoặc { ok:false, reason, suggestion } với
+  // reason: 'length' | 'case' | 'chars' | 'reserved' | 'taken'.
+  async function checkChosenUsername(raw) {
+    const v = validateUsernameFormat(raw);
+    if (!v.ok) {
+      const taken = new Set();
+      return { ok: false, reason: v.reason, suggestion: suggestUsername(raw, taken) };
+    }
+    if (RESERVED_USERNAMES.has(v.username)) {
+      return { ok: false, reason: 'reserved', suggestion: suggestUsername(v.username + '_x', new Set([v.username])) };
+    }
+    if (await db.getAccountByUsername(v.username)) {
+      // Gợi ý biến thể còn TRỐNG thật: thử base+2, base+3... tra DB từng cái.
+      let suggestion = null;
+      for (let i = 2; i < 100; i++) {
+        const cand = v.username.slice(0, 32 - String(i).length) + i;
+        if (!RESERVED_USERNAMES.has(cand) && !(await db.getAccountByUsername(cand))) {
+          suggestion = cand; break;
+        }
+      }
+      return { ok: false, reason: 'taken', suggestion };
+    }
+    return { ok: true, username: v.username };
+  }
+
+  // Đăng ký bằng tên + mật khẩu NGƯỜI DÙNG TỰ CHỌN (luồng hội thoại bot).
+  // tg_id đã có tài khoản -> { created:false } như registerByTelegram.
+  async function registerWithCredentials(tgId, tgUsername, loginUsername, password) {
+    const existing = await db.getAccountByTgId(tgId);
+    if (existing) return { account: existing, created: false };
+    const passwordHash = hashPassword(password);
+    try {
+      const account = await db.createAccount({
+        tgId, tgUsername: tgUsername || null, loginUsername, passwordHash,
+      });
+      return { account, created: true };
+    } catch (e) {
+      if (e && e.code === 'UNIQUE_TG') {
+        const acc = await db.getAccountByTgId(tgId);
+        if (acc) return { account: acc, created: false };
+      }
+      throw e;
+    }
+  }
+
+  // Đặt mật khẩu MỚI do người dùng tự chọn (luồng /resetpass của bot):
+  // ghi hash mới -> mật khẩu cũ chết ngay.
+  async function setPasswordByTelegram(tgId, newPassword) {
+    const acc = await db.getAccountByTgId(tgId);
+    if (!acc) return null;
+    await db.updatePassword(acc.id, hashPassword(newPassword));
+    return db.getAccountById(acc.id);
   }
 
   async function pickLoginUsername(tgId, tgUsername) {
@@ -140,7 +221,9 @@ function createDbAccounts(db) {
   return {
     registerByTelegram, resetPasswordByTelegram, getByTelegram,
     verifyLogin, setDisplayName, pickLoginUsername,
+    checkChosenUsername, registerWithCredentials, setPasswordByTelegram,
     _generatePassword: generatePassword, _cleanDisplayName: cleanDisplayName,
+    _validateUsernameFormat: validateUsernameFormat, _suggestUsername: suggestUsername,
   };
 }
 

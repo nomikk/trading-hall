@@ -8,7 +8,9 @@
 // 6) Khẳng định nhận được nến M15 cho cả 3 mã XAUUSD/EURUSD/BTCUSD.
 // 7) Khẳng định state có đúng 3 NPC và NPC di chuyển phía server.
 // 8) Khẳng định quy ước PnL vàng: BUY 0.01 lot, giá +$1 -> PnL đúng +$1.
-// 9) Pro A đặt lệnh paper -> khẳng định vị thế xuất hiện trong state của B.
+// 9) Quyền trade theo tài khoản: Khách vãng lai đặt lệnh -> bị từ chối;
+//    tài khoản DB (Telegram) trade được kể cả khi KHÔNG có env
+//    TRADING_ENABLED (server 6 + engine unit bằng feed giả).
 // 10) Chat: A gửi -> B nhận đúng tên/role; client join sau nhận chatHistory.
 // 11) Server thứ hai KHÔNG bật TRADING_ENABLED: state.tradingEnabled=false,
 //     đặt lệnh bị từ chối ("Giao dịch đang tạm tắt") và không tạo vị thế.
@@ -360,18 +362,20 @@ async function main() {
       check(`Nến ${s}: >= 50 nến M15`, n >= 50, `số nến=${n}, nguồn=${got.status[s]}`);
     }
 
-    // Pro đặt lệnh -> B thấy vị thế
+    // Quyền trade MỚI (08/12/2026): chỉ tài khoản DB (Telegram) mới trade
+    // được — Khách vãng lai đặt lệnh phải bị SERVER từ chối dù env
+    // TRADING_ENABLED=1 và đã bật Pro mode.
+    let tradeErrA = null;
+    roomA.onMessage('tradeError', (m) => { tradeErrA = m; });
     roomA.send('setPro', { pro: true });
     await sleep(400);
     roomA.send('placeOrder', { symbol: 'XAUUSD', side: 'BUY', lots: 0.10 });
-    const posSeen = await waitFor(() => {
-      let found = null;
-      roomB.state.positions.forEach((p) => { if (p.symbol === 'XAUUSD' && p.owner === 'Khách vãng lai 1') found = p; });
-      return found;
-    }, 10000, 'B thấy vị thế của A');
-    check('B thấy vị thế paper của A trong state dùng chung', !!posSeen,
-      posSeen ? `entry=${posSeen.entry.toFixed(2)}, lots=${posSeen.lots}` : '');
-    check('Server 1 (env TRADING_ENABLED=1): state.tradingEnabled = true',
+    const errSeen = await waitFor(() => tradeErrA, 8000, 'A nhận tradeError').catch(() => null);
+    check('Quyền trade: Khách vãng lai (test1) đặt lệnh -> tradeError "Giao dịch đang tạm tắt"',
+      !!errSeen && errSeen.msg === 'Giao dịch đang tạm tắt', errSeen ? `msg=${errSeen.msg}` : 'không có tradeError');
+    check('Quyền trade: lệnh của khách bị từ chối KHÔNG tạo vị thế nào',
+      roomB.state.positions.length === 0, `positions=${roomB.state.positions.length}`);
+    check('Server 1 (env TRADING_ENABLED=1): state.tradingEnabled = true (gương env, không còn là quyền)',
       roomB.state.tradingEnabled === true, `tradingEnabled=${roomB.state.tradingEnabled}`);
 
     // --- Trợ cấp xã hội: welfare:get cạnh sofa lounge ĐÔNG tựa tường (vị trí mới) + PnL + reset ---
@@ -1162,6 +1166,247 @@ async function main() {
         !!rp && vOld === null && !!vNew && vNew.needsName === false);
     }
 
+    // --- Tên đăng nhập + mật khẩu TỰ CHỌN qua bot (dbAccounts) ---
+    {
+      const { createDb } = require('../server/db');
+      const { createDbAccounts } = require('../server/dbAccounts');
+      const cdb = createDb({ forceMemory: true });
+      await cdb.init();
+      const ca = createDbAccounts(cdb);
+      const f1 = await ca.checkChosenUsername('Diego_Test');
+      check('Bot unit: username viết hoa -> reason=case + có gợi ý',
+        !f1.ok && f1.reason === 'case' && !!f1.suggestion, JSON.stringify(f1));
+      const f2 = await ca.checkChosenUsername('ab');
+      check('Bot unit: username quá ngắn -> reason=length', !f2.ok && f2.reason === 'length');
+      const f3 = await ca.checkChosenUsername('ten dep!');
+      check('Bot unit: username có khoảng trắng/ký tự lạ -> reason=chars', !f3.ok && f3.reason === 'chars');
+      const f4 = await ca.checkChosenUsername('admin');
+      check('Bot unit: username "admin" -> reason=reserved', !f4.ok && f4.reason === 'reserved');
+      const okA = await ca.checkChosenUsername('diego_dep');
+      check('Bot unit: username hợp lệ + đang trống -> ok', okA.ok === true && okA.username === 'diego_dep');
+      const rc = await ca.registerWithCredentials(888001, 'diego_dep', 'diego_dep', 'matkhau_tu_chon');
+      check('Bot unit: registerWithCredentials tạo tài khoản bằng mật khẩu tự chọn', rc.created === true);
+      const rcDup = await ca.registerWithCredentials(888001, 'diego_dep', 'diego_dep', 'khac_12345');
+      check('Bot unit: registerWithCredentials trùng tg_id -> created=false, không đổi mật khẩu',
+        rcDup.created === false);
+      const f5 = await ca.checkChosenUsername('diego_dep');
+      check('Bot unit: username đã có người dùng -> reason=taken + gợi ý khác tên gốc',
+        !f5.ok && f5.reason === 'taken' && !!f5.suggestion && f5.suggestion !== 'diego_dep', JSON.stringify(f5));
+      const vChosen = await ca.verifyLogin('diego_dep', 'matkhau_tu_chon');
+      check('Bot unit: đăng nhập web bằng mật khẩu TỰ CHỌN được', !!vChosen && vChosen.needsName === true);
+      const sp = await ca.setPasswordByTelegram(888001, 'mk_moi_456');
+      const vOldC = await ca.verifyLogin('diego_dep', 'matkhau_tu_chon');
+      const vNewC = await ca.verifyLogin('diego_dep', 'mk_moi_456');
+      check('Bot unit: setPasswordByTelegram -> mật khẩu cũ chết ngay, mới dùng được',
+        !!sp && vOldC === null && !!vNewC);
+    }
+
+    // --- Trang đăng nhập: link bot Telegram + script tradeMath ---
+    {
+      const fs = require('fs');
+      const html = fs.readFileSync(path.join(__dirname, '..', 'client', 'index.html'), 'utf8');
+      check('Login: có nút "Đăng ký bằng Telegram" trỏ thẳng t.me/Dangki_tradinghall_bot (tab mới)',
+        html.includes('href="https://t.me/Dangki_tradinghall_bot"') && html.includes('target="_blank"')
+        && html.includes('Đăng ký bằng Telegram'));
+      check('Login: client nạp tradeMath.js (hàm quy đổi dùng chung với server)',
+        html.includes('src="./tradeMath.js"'));
+    }
+
+    // --- TradeMath: quy đổi giá <-> PnL hai chiều, cả BUY lẫn SELL ---
+    {
+      const TM = require('../server/tradeMath');
+      const near = (a, b) => Math.abs(a - b) < 1e-9;
+      check('TradeMath: PnL BUY 0.01 lot giá +$1 -> +$1', near(TM.pnl('BUY', 0.01, 4000, 4001), 1));
+      check('TradeMath: PnL SELL 0.10 lot giá -$5 -> +$50', near(TM.pnl('SELL', 0.10, 4000, 3995), 50));
+      check('TradeMath: PnL BUY 0.25 lot giá -$8 -> -$200', near(TM.pnl('BUY', 0.25, 4000, 3992), -200));
+      const tpB = TM.tpPriceFromPnl('BUY', 4000, 0.10, 150);
+      check('TradeMath: BUY 0.10 lot lãi $150 -> TP = 4015, round-trip PnL đúng $150',
+        near(tpB, 4015) && near(TM.pnlAtPrice('BUY', 4000, 0.10, tpB), 150), `tp=${tpB}`);
+      const slB = TM.slPriceFromPnl('BUY', 4000, 0.10, 50);
+      check('TradeMath: BUY 0.10 lot lỗ $50 -> SL = 3995, PnL tại SL = -$50',
+        near(slB, 3995) && near(TM.pnlAtPrice('BUY', 4000, 0.10, slB), -50), `sl=${slB}`);
+      const tpS = TM.tpPriceFromPnl('SELL', 4000, 0.20, 80);
+      const slS = TM.slPriceFromPnl('SELL', 4000, 0.20, 80);
+      check('TradeMath: SELL 0.20 lot: TP = 3996 / SL = 4004, round-trip đúng ±$80',
+        near(tpS, 3996) && near(slS, 4004)
+        && near(TM.pnlAtPrice('SELL', 4000, 0.20, tpS), 80)
+        && near(TM.pnlAtPrice('SELL', 4000, 0.20, slS), -80), `tp=${tpS}, sl=${slS}`);
+      check('TradeMath: validateSlTp BUY — SL trên giá vào bị lỗi, đúng phía -> null',
+        !!TM.validateSlTp('BUY', 4000, 4010, null) && TM.validateSlTp('BUY', 4000, 3990, 4020) === null);
+      check('TradeMath: validateSlTp SELL — TP trên/SL dưới giá vào bị lỗi, đúng phía -> null',
+        !!TM.validateSlTp('SELL', 4000, null, 4010) && !!TM.validateSlTp('SELL', 4000, 3990, null)
+        && TM.validateSlTp('SELL', 4000, 4020, 3980) === null);
+      check('TradeMath: normalizeLots — bước 0.01, kẹp [0.01, 10], rác -> null',
+        TM.normalizeLots(0.123) === 0.12 && TM.normalizeLots(99) === 10
+        && TM.normalizeLots(0.001) === 0.01 && TM.normalizeLots('abc') === null);
+      check('TradeMath: hitSlTp — BUY/SELL chạm đúng phía',
+        TM.hitSlTp('BUY', 3990, 4020, 3989) === 'sl' && TM.hitSlTp('BUY', 3990, 4020, 4021) === 'tp'
+        && TM.hitSlTp('SELL', 4020, 3980, 4021) === 'sl' && TM.hitSlTp('SELL', 4020, 3980, 3979) === 'tp'
+        && TM.hitSlTp('BUY', 3990, 4020, 4005) === null);
+    }
+
+    // --- Sổ paper DB (paperLedger) + engine trade bằng FEED GIẢ ---
+    {
+      const { createDb } = require('../server/db');
+      const { createDbAccounts } = require('../server/dbAccounts');
+      const { createPaperLedger } = require('../server/paperLedger');
+      const { createTradeEngine } = require('../server/tradeEngine');
+      const pdb = createDb({ forceMemory: true });
+      await pdb.init();
+      const pa = createDbAccounts(pdb);
+      const paper = createPaperLedger(pdb);
+      const reg = await pa.registerWithCredentials(777001, 'paper_user', 'paper_user', 'matkhau123');
+      const accId = reg.account.id;
+      const e1 = await paper.ensure(accId);
+      check('Paper DB: ensure lần đầu cấp đúng $500, contributions 500, PnL 0',
+        e1.balance === 500 && e1.contributions === 500 && paper.pnlOf(e1) === 0);
+      const e2 = await paper.ensure(accId);
+      check('Paper DB: ensure lần 2 KHÔNG cấp trùng', e2.balance === 500 && e2.contributions === 500);
+      await paper.applyTrade(accId, -495);
+      const afterLoss = await paper.get(accId);
+      check('Paper DB: chốt lỗ -$495 -> số dư 5, PnL -495',
+        afterLoss.balance === 5 && paper.pnlOf(afterLoss) === -495);
+      const r1 = await paper.checkRescue(accId, '2026-12-08');
+      check('Paper DB: số dư < $10 -> trợ cấp về đúng 500 và PnL KHÔNG nhảy (vẫn -495)',
+        !!r1 && r1.balance === 500 && paper.pnlOf(await paper.get(accId)) === -495);
+      const r2 = await paper.checkRescue(accId, '2026-12-08');
+      check('Paper DB: trợ cấp tối đa 1 lần/ngày', r2 === null);
+      await paper.applyTrade(accId, -496);
+      const r3 = await paper.checkRescue(accId, '2026-12-08');
+      const r4 = await paper.checkRescue(accId, '2026-12-09');
+      check('Paper DB: qua ngày mới (giờ VN) mới được trợ cấp tiếp', r3 === null && !!r4 && r4.balance === 500);
+      const boardP = await paper.board();
+      check('Paper DB: board có tài khoản, tên = tên đăng nhập khi chưa đặt tên hiển thị',
+        boardP.some((x) => x.name === 'paper_user' && x.balance === 500));
+
+      let fakePrice = 4000;
+      const engine = createTradeEngine({ db: pdb, paper, priceOf: () => fakePrice, onClosed: () => {} });
+      await engine.restore();
+      const t1 = await engine.openPosition(accId, { side: 'BUY', lots: 0.10, sl: 3990, tp: 4020 });
+      check('Engine: mở BUY 0.10 @4000 SL 3990 TP 4020 -> trade open đã ghi DB',
+        t1.status === 'open' && t1.entry_price === 4000 && (await pdb.getTrade(t1.id)).status === 'open');
+      let sltpErr = '';
+      try { await engine.openPosition(accId, { side: 'BUY', lots: 0.10, sl: 4010 }); } catch (e) { sltpErr = e.code; }
+      check('Engine: BUY với SL nằm TRÊN giá vào -> từ chối (BAD_SLTP)', sltpErr === 'BAD_SLTP', sltpErr);
+      let symErr = '';
+      try { await engine.openPosition(accId, { symbol: 'EURUSD', side: 'BUY', lots: 0.10 }); } catch (e) { symErr = e.code; }
+      check('Engine: mã khác XAUUSD -> từ chối (BAD_SYMBOL)', symErr === 'BAD_SYMBOL', symErr);
+      fakePrice = 4005;
+      const tick0 = await engine.tick();
+      check('Engine: giá chưa chạm SL/TP -> tick không đóng lệnh nào',
+        tick0.length === 0 && engine.positionsOf(accId).length === 1);
+      fakePrice = 4020;
+      const tick1 = await engine.tick();
+      const balAfterTp = (await paper.get(accId)).balance;
+      check('Engine: chạm TP -> đóng reason=tp, PnL +$200, số dư 700, DB ghi closed + pnl',
+        tick1.length === 1 && tick1[0].trade.close_reason === 'tp' && tick1[0].pnl === 200
+        && balAfterTp === 700 && (await pdb.getTrade(t1.id)).status === 'closed'
+        && (await pdb.getTrade(t1.id)).pnl === 200,
+        `pnl=${tick1[0] && tick1[0].pnl}, bal=${balAfterTp}`);
+      const t2 = await engine.openPosition(accId, { side: 'SELL', lots: 0.01, sl: 4030, tp: 3990 });
+      fakePrice = 4031;
+      const tick2 = await engine.tick();
+      check('Engine: SELL chạm SL -> đóng reason=sl, PnL -$11, số dư 689',
+        tick2.length === 1 && tick2[0].trade.close_reason === 'sl' && tick2[0].pnl === -11
+        && (await paper.get(accId)).balance === 689, `pnl=${tick2[0] && tick2[0].pnl}`);
+      const reg2 = await pa.registerWithCredentials(777002, 'paper_two', 'paper_two', 'matkhau123');
+      await paper.ensure(reg2.account.id);
+      fakePrice = 4020;
+      const t3 = await engine.openPosition(accId, { side: 'BUY', lots: 0.02 });
+      let ownErr = '';
+      try { await engine.closePosition(reg2.account.id, t3.id, 'manual'); } catch (e) { ownErr = e.code; }
+      check('Engine: đóng vị thế của NGƯỜI KHÁC -> từ chối (NOT_OWNER)', ownErr === 'NOT_OWNER', ownErr);
+      fakePrice = 4040;
+      const manual = await engine.closePosition(accId, t3.id, 'manual');
+      check('Engine: đóng tay -> reason=manual, PnL (4040-4020)x0.02x100 = +$40',
+        manual.trade.close_reason === 'manual' && manual.pnl === 40, `pnl=${manual.pnl}`);
+      const reg3 = await pa.registerWithCredentials(777003, 'paper_broke', 'paper_broke', 'matkhau123');
+      await paper.ensure(reg3.account.id);
+      await paper.applyTrade(reg3.account.id, -500);
+      let balErr = '';
+      try { await engine.openPosition(reg3.account.id, { side: 'BUY', lots: 0.01 }); } catch (e) { balErr = e.code; }
+      check('Engine: số dư = 0 -> mở lệnh bị từ chối (NO_BALANCE)', balErr === 'NO_BALANCE', balErr);
+      const t4 = await engine.openPosition(accId, { side: 'BUY', lots: 0.05, sl: 4000 });
+      const engine2 = createTradeEngine({ db: pdb, paper, priceOf: () => fakePrice, onClosed: () => {} });
+      const restored = await engine2.restore();
+      check('Engine: "boot lại" -> restore nạp lại đúng vị thế đang open',
+        restored.some((t) => t.id === t4.id) && engine2.positionsOf(accId).some((t) => t.id === t4.id),
+        `restored=${restored.length}`);
+      fakePrice = 3999;
+      const tickR = await engine2.tick();
+      check('Engine: vị thế khôi phục vẫn được canh SL sau boot lại',
+        tickR.some((r) => r.trade.id === t4.id && r.trade.close_reason === 'sl'));
+      const del = await pdb.deleteAccount(reg2.account.id);
+      check('Admin delete (DB): xóa tài khoản + sổ paper của họ, tài khoản khác nguyên vẹn',
+        del === true && (await pdb.getAccountById(reg2.account.id)) === null
+        && (await pdb.getPaperAccount(reg2.account.id)) === null
+        && !!(await pdb.getAccountById(accId)) && !!(await paper.get(accId)));
+    }
+
+    // --- Bot flow unit: /huy giữa chừng, hết hạn 5 phút, xóa tin mật khẩu ---
+    {
+      const { createDb } = require('../server/db');
+      const { createDbAccounts } = require('../server/dbAccounts');
+      const { createTelegramBot } = require('../server/telegramBot');
+      const bdb = createDb({ forceMemory: true });
+      await bdb.init();
+      const ba = createDbAccounts(bdb);
+      const calls = [];
+      const mock = http.createServer((rq, rs) => {
+        let buf = '';
+        rq.on('data', (c) => { buf += c; });
+        rq.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(buf || '{}'); } catch { /* bỏ qua */ }
+          const m = /\/bot[^/]+\/(\w+)/.exec(rq.url || '');
+          calls.push({ method: m ? m[1] : '?', body });
+          rs.writeHead(200, { 'Content-Type': 'application/json' });
+          rs.end(JSON.stringify({ ok: true, result: true }));
+        });
+      });
+      await new Promise((r) => mock.listen(0, r));
+      const bot = createTelegramBot({
+        db: bdb, dbAccounts: ba, token: 'UNITTOKEN',
+        apiBase: `http://localhost:${mock.address().port}`, publicBaseUrl: 'http://localhost',
+      });
+      let mid = 1;
+      const say = (text, fromId = 999001) => bot.handleMessage({
+        message_id: mid++, from: { id: fromId, username: 'unit_user' },
+        chat: { id: fromId, type: 'private' }, text,
+      });
+      const lastText = () => {
+        const s = calls.filter((c) => c.method === 'sendMessage').pop();
+        return s ? s.body.text : '';
+      };
+      await say('/start');
+      check('Bot flow: /start chưa có tài khoản -> hỏi TÊN ĐĂNG NHẬP',
+        /TÊN ĐĂNG NHẬP/.test(lastText()), lastText().slice(0, 60));
+      await say('/huy');
+      check('Bot flow: /huy giữa chừng -> hủy luồng', /Đã hủy/.test(lastText()));
+      await say('ten_gi_do');
+      check('Bot flow: sau /huy, tin thường được xử lý như NGOÀI luồng (danh sách lệnh)',
+        lastText().includes('/start') && lastText().includes('/myinfo'));
+      await say('/start');
+      const flowRec = bot._flows.get(999001);
+      if (flowRec) flowRec.updatedAt = Date.now() - 6 * 60 * 1000;
+      await say('ten_dep');
+      check('Bot flow: quá 5 phút không phản hồi -> tự hủy, báo hết hạn, KHÔNG tạo tài khoản',
+        /hết hạn/.test(lastText()) && (await ba.getByTelegram(999001)) === null, lastText().slice(0, 60));
+      await say('/start');
+      await say('unit_name1');
+      const pwMid = mid;
+      await say('secret123');
+      const delCalls = calls.filter((c) => c.method === 'deleteMessage');
+      check('Bot flow: tin chứa mật khẩu bị bot gọi deleteMessage xóa (best-effort)',
+        delCalls.some((c) => c.body.message_id === pwMid),
+        `ids=${delCalls.map((c) => c.body.message_id).join(',')}`);
+      await say('secret123');
+      check('Bot flow: tin thành công chứa <code>unit_name1</code> và KHÔNG in lại mật khẩu',
+        lastText().includes('<code>unit_name1</code>') && !lastText().includes('secret123'),
+        lastText().slice(0, 80));
+      mock.close();
+    }
+
     // Server 2 + mock Telegram API: webhook /start, /resetpass, login web,
     // chặn join khi needsName, đặt tên xong join được.
     {
@@ -1210,27 +1455,48 @@ async function main() {
           });
           return r.status;
         };
+        let msgSeq = 100;
         const upd = (text, chatType = 'private', chatId = 111222333) => ({
           update_id: Math.floor(Math.random() * 1e9),
-          message: { message_id: 1, from: { id: 111222333, username: 'diego_test' }, chat: { id: chatId, type: chatType }, text },
+          message: { message_id: ++msgSeq, from: { id: 111222333, username: 'diego_test' }, chat: { id: chatId, type: chatType }, text },
         });
+        const lastSent = () => tgCalls.filter((c) => c.method === 'sendMessage').pop();
+        const lastText = () => { const m = lastSent(); return m ? (m.body.text || '') : ''; };
         const badSec = await sendUpdate(upd('/start'), 'sai-secret');
         check('Bot: webhook sai secret -> 403', badSec === 403, `status=${badSec}`);
         const sentBefore = tgCalls.filter((c) => c.method === 'sendMessage').length;
         await sendUpdate(upd('/start', 'group', -999), secret);
         const sentAfterGroup = tgCalls.filter((c) => c.method === 'sendMessage').length;
         check('Bot: tin từ group bị bỏ qua (không trả lời)', sentAfterGroup === sentBefore);
+        // Luồng hội thoại TỰ CHỌN (Diego chốt): /start -> hỏi tên -> hỏi
+        // mật khẩu -> nhập lại -> tạo tài khoản. Bot KHÔNG tự sinh nữa.
         const st1 = await sendUpdate(upd('/start'), secret);
-        const msg1 = tgCalls.filter((c) => c.method === 'sendMessage').pop();
-        const pwMatch = msg1 && /Mật khẩu: (\S+)/.exec(msg1.body.text || '');
-        check('Bot: /start mới -> cấp username + mật khẩu qua sendMessage',
-          st1 === 200 && !!msg1 && (msg1.body.text || '').includes('Tên đăng nhập: diego_test') && !!pwMatch,
-          msg1 ? String(msg1.body.text).slice(0, 60) : 'không có tin');
-        const pw1 = pwMatch[1];
+        check('Bot: /start chưa có tài khoản -> hỏi TÊN ĐĂNG NHẬP (không cấp sẵn gì)',
+          st1 === 200 && /TÊN ĐĂNG NHẬP/.test(lastText()), lastText().slice(0, 60));
+        await sendUpdate(upd('Diego_Test'), secret);
+        check('Bot: username viết hoa -> báo lỗi chữ THƯỜNG + gợi ý',
+          /THƯỜNG/.test(lastText()) && lastText().includes('Gợi ý'), lastText().slice(0, 80));
+        await sendUpdate(upd('diego_test'), secret);
+        check('Bot: username hợp lệ -> xác nhận trong <code> + hỏi mật khẩu',
+          lastText().includes('<code>diego_test</code>') && /MẬT KHẨU/.test(lastText()), lastText().slice(0, 80));
+        await sendUpdate(upd('matkhau1'), secret);
+        const pwMsgId = msgSeq;
+        check('Bot: nhập mật khẩu -> bot xóa tin mật khẩu + hỏi nhập lại xác nhận',
+          tgCalls.some((c) => c.method === 'deleteMessage' && c.body.message_id === pwMsgId)
+          && /xác nhận/.test(lastText()), lastText().slice(0, 60));
+        await sendUpdate(upd('matkhau_khac'), secret);
+        check('Bot: nhập lại LỆCH -> báo không khớp, quay về bước mật khẩu',
+          /không khớp/.test(lastText()), lastText().slice(0, 60));
+        await sendUpdate(upd('matkhau1'), secret);
+        await sendUpdate(upd('matkhau1'), secret);
+        check('Bot: khớp xác nhận -> tạo tài khoản, tin chứa <code>diego_test</code>, KHÔNG in mật khẩu',
+          /thành công/.test(lastText()) && lastText().includes('<code>diego_test</code>')
+          && !lastText().includes('matkhau1'), lastText().slice(0, 80));
+        const pw1 = 'matkhau1';
         await sendUpdate(upd('/start'), secret);
-        const msg2 = tgCalls.filter((c) => c.method === 'sendMessage').pop();
-        check('Bot: /start lại -> không cấp mật khẩu mới, nhắc /resetpass',
-          !!msg2 && !/Mật khẩu: \S+/.test(msg2.body.text || '') && (msg2.body.text || '').includes('/resetpass'));
+        check('Bot: /start khi ĐÃ có tài khoản -> báo tên trong <code> + nhắc /resetpass',
+          /đã có tài khoản/.test(lastText()) && lastText().includes('<code>diego_test</code>')
+          && lastText().includes('/resetpass'), lastText().slice(0, 80));
         const login2 = async (username, password) => {
           const r = await fetch(`http://localhost:${PORT2}/login`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -1239,8 +1505,9 @@ async function main() {
           return { status: r.status, body: await r.json().catch(() => ({})) };
         };
         const lg = await login2('diego_test', pw1);
-        check('Bot: đăng nhập web bằng tài khoản bot cấp -> 200 + needsName=true',
-          lg.status === 200 && !!lg.body.token && lg.body.needsName === true, `status=${lg.status}`);
+        check('Bot: đăng nhập web bằng tài khoản bot cấp -> 200 + needsName=true + canTrade=true',
+          lg.status === 200 && !!lg.body.token && lg.body.needsName === true && lg.body.canTrade === true,
+          `status=${lg.status}, canTrade=${lg.body.canTrade}`);
         let joinBlocked = false, blockMsg = '';
         try {
           const c = new Client(`ws://localhost:${PORT2}`);
@@ -1275,25 +1542,235 @@ async function main() {
           !!selfP && selfP.name === 'Diego Test', selfP ? `name=${selfP.name}` : 'không thấy player');
         await room2.leave();
         await sleep(300);
+        // /resetpass: luồng đặt mật khẩu MỚI TỰ CHỌN (mật khẩu + nhập lại).
         await sendUpdate(upd('/resetpass'), secret);
-        const msg3 = tgCalls.filter((c) => c.method === 'sendMessage').pop();
-        const pw2m = msg3 && /Mật khẩu mới của bạn: (\S+)/.exec(msg3.body.text || '');
-        check('Bot: /resetpass -> cấp mật khẩu mới', !!pw2m);
+        check('Bot: /resetpass -> hỏi mật khẩu mới tự chọn', /MẬT KHẨU MỚI/.test(lastText()), lastText().slice(0, 60));
+        await sendUpdate(upd('newpass99'), secret);
+        await sendUpdate(upd('newpass99'), secret);
+        check('Bot: đặt mật khẩu mới khớp xác nhận -> thành công + <code>diego_test</code>',
+          /Đổi mật khẩu thành công/.test(lastText()) && lastText().includes('<code>diego_test</code>'),
+          lastText().slice(0, 80));
         const lgOld = await login2('diego_test', pw1);
-        const lgNew = await login2('diego_test', pw2m[1]);
-        check('Bot: sau resetpass mật khẩu cũ 401, mới 200 + needsName=false',
+        const lgNew = await login2('diego_test', 'newpass99');
+        check('Bot: sau resetpass mật khẩu cũ 401, mật khẩu TỰ CHỌN mới 200 + needsName=false',
           lgOld.status === 401 && lgNew.status === 200 && lgNew.body.needsName === false);
         await sendUpdate(upd('/myinfo'), secret);
-        const msg4 = tgCalls.filter((c) => c.method === 'sendMessage').pop();
-        check('Bot: /myinfo trả tên hiển thị đã đặt',
-          !!msg4 && (msg4.body.text || '').includes('Diego Test'));
+        check('Bot: /myinfo trả tên hiển thị đã đặt + tên đăng nhập trong <code>',
+          lastText().includes('Diego Test') && lastText().includes('<code>diego_test</code>'), lastText().slice(0, 80));
         await sendUpdate(upd('/lenhla'), secret);
-        const msg5 = tgCalls.filter((c) => c.method === 'sendMessage').pop();
         check('Bot: lệnh lạ -> trả danh sách lệnh',
-          !!msg5 && (msg5.body.text || '').includes('/start') && (msg5.body.text || '').includes('/myinfo'));
+          lastText().includes('/start') && lastText().includes('/myinfo'));
       } finally {
         server2.kill('SIGTERM');
         tgMock.close();
+      }
+    }
+
+    // --- Server 6: tài khoản DB GIAO DỊCH PAPER (không env TRADING_ENABLED)
+    // + endpoint admin xóa/reset tài khoản DB ---
+    {
+      const PORT6 = 2583, TGPORT6 = 2584;
+      const BASE6 = `http://localhost:${PORT6}`;
+      const tgCalls6 = [];
+      const tgMock6 = http.createServer((rq, rs) => {
+        let buf = '';
+        rq.on('data', (c) => { buf += c; });
+        rq.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(buf || '{}'); } catch { /* bỏ qua */ }
+          const m = /\/bot[^/]+\/(\w+)/.exec(rq.url || '');
+          tgCalls6.push({ method: m ? m[1] : '?', body });
+          rs.writeHead(200, { 'Content-Type': 'application/json' });
+          rs.end(JSON.stringify({ ok: true, result: true }));
+        });
+      });
+      await new Promise((r) => tgMock6.listen(TGPORT6, r));
+      const env6 = {
+        ...process.env, PORT: String(PORT6),
+        TELEGRAM_BOT_TOKEN: 'TESTTOKEN666', TELEGRAM_API_BASE: `http://localhost:${TGPORT6}`,
+        HALL_TEST_TG: '1', PUBLIC_BASE_URL: BASE6,
+      };
+      delete env6.TRADING_ENABLED; // điểm mấu chốt: DB trade KHÔNG cần cờ toàn cục
+      const server6 = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+        env: env6, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      server6.stderr.on('data', (d) => process.stderr.write('[server6-err] ' + d));
+      try {
+        await (async () => {
+          const start = Date.now();
+          for (;;) {
+            try { const r = await fetch(`${BASE6}/health`); if (r.ok) return; } catch {}
+            if (Date.now() - start > 15000) throw new Error('Server6 không lên sau 15s');
+            await sleep(300);
+          }
+        })();
+        const wh6 = tgCalls6.find((c) => c.method === 'setWebhook');
+        const secret6 = wh6 && wh6.body.secret_token;
+        check('Server6: bot setWebhook xong (có secret)', !!secret6);
+        let seq6 = 200;
+        const sendUpd6 = async (text, tgId, tgUser) => {
+          const r = await fetch(`${BASE6}/telegram/webhook`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': secret6 },
+            body: JSON.stringify({
+              update_id: Math.floor(Math.random() * 1e9),
+              message: {
+                message_id: ++seq6, from: { id: tgId, username: tgUser },
+                chat: { id: tgId, type: 'private' }, text,
+              },
+            }),
+          });
+          return r.status;
+        };
+        const registerViaBot = async (tgId, tgUser, chosen, pw) => {
+          await sendUpd6('/start', tgId, tgUser);
+          await sendUpd6(chosen, tgId, tgUser);
+          await sendUpd6(pw, tgId, tgUser);
+          await sendUpd6(pw, tgId, tgUser);
+        };
+        await registerViaBot(111222333, 'trade_user', 'trade_user', 'trade123');
+        await registerViaBot(222333444, 'trade_two', 'trade_two', 'trade456');
+        const login6 = async (username, password) => {
+          const r = await fetch(`${BASE6}/login`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password }),
+          });
+          return { status: r.status, body: await r.json().catch(() => ({})) };
+        };
+        const lgT = await login6('trade_user', 'trade123');
+        check('Server6: login tài khoản DB -> canTrade=true',
+          lgT.status === 200 && lgT.body.canTrade === true, `canTrade=${lgT.body.canTrade}`);
+        const setName6 = async (token, name) => {
+          const r = await fetch(`${BASE6}/set-display-name`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Auth-Token': token },
+            body: JSON.stringify({ name }),
+          });
+          return r.status;
+        };
+        check('Server6: đặt tên hiển thị cho tài khoản trade', (await setName6(lgT.body.token, 'Trade User')) === 200);
+        const lgG = await login6('test1', 'test1');
+        check('Server6: login Khách vãng lai -> canTrade=false',
+          lgG.status === 200 && lgG.body.canTrade === false, `canTrade=${lgG.body.canTrade}`);
+
+        const clientT = new Client(`ws://localhost:${PORT6}`);
+        const roomT = await clientT.joinOrCreate('hall', { token: lgT.body.token });
+        const clientG = new Client(`ws://localhost:${PORT6}`);
+        const roomG = await clientG.joinOrCreate('hall', { token: lgG.body.token });
+        let acctMsg = null, posMsg = null, errT = null, errG = null;
+        roomT.onMessage('trade:account', (m) => { acctMsg = m; });
+        roomT.onMessage('trade:positions', (m) => { posMsg = m; });
+        roomT.onMessage('tradeError', (m) => { errT = m; });
+        roomG.onMessage('tradeError', (m) => { errG = m; });
+        const gotAcct = await waitFor(() => acctMsg, 10000, 'tài khoản DB nhận trade:account').catch(() => null);
+        check('Server6: vào sảnh -> nhận trade:account với số dư paper đúng $500',
+          !!gotAcct && gotAcct.balance === 500 && gotAcct.pnl === 0,
+          gotAcct ? `balance=${gotAcct.balance}` : 'không nhận được');
+        const px = await waitFor(() => (roomT.state.priceXAU > 0 ? roomT.state.priceXAU : null),
+          60000, 'giá XAUUSD thật nạp lên').catch(() => null);
+        check('Server6: giá XAUUSD (feed Swissquote) đã có để trade', !!px, `price=${px}`);
+        if (px) {
+          roomG.send('setPro', { pro: true });
+          await sleep(300);
+          roomG.send('placeOrder', { symbol: 'XAUUSD', side: 'BUY', lots: 0.05 });
+          const gErr = await waitFor(() => errG, 8000, 'khách nhận tradeError').catch(() => null);
+          check('Server6: Khách vãng lai đặt lệnh -> server từ chối "Giao dịch đang tạm tắt"',
+            !!gErr && gErr.msg === 'Giao dịch đang tạm tắt', gErr ? gErr.msg : 'không có lỗi');
+          roomT.send('placeOrder', { symbol: 'EURUSD', side: 'BUY', lots: 0.05 });
+          const symErr = await waitFor(() => errT, 8000, 'DB nhận lỗi sai mã').catch(() => null);
+          check('Server6: tài khoản DB đặt lệnh EURUSD -> bị từ chối (chỉ XAUUSD)',
+            !!symErr && /XAUUSD/.test(symErr.msg || ''), symErr ? symErr.msg : 'không có lỗi');
+          errT = null;
+          const pNow = roomT.state.priceXAU;
+          roomT.send('placeOrder', {
+            symbol: 'XAUUSD', side: 'BUY', lots: 0.05,
+            sl: Math.round((pNow - 5) * 100) / 100, tp: Math.round((pNow + 10) * 100) / 100,
+          });
+          const posInState = await waitFor(() => {
+            let f = null;
+            roomG.state.positions.forEach((p) => {
+              if (String(p.id).startsWith('db') && p.owner === 'Trade User') f = p;
+            });
+            return f;
+          }, 10000, 'vị thế DB hiện trong state dùng chung').catch(() => null);
+          check('Server6: DB đặt BUY XAUUSD -> vị thế hiện trong state (khách cũng thấy)',
+            !!posInState && posInState.side === 'BUY' && Math.abs(posInState.lots - 0.05) < 1e-9,
+            posInState ? `id=${posInState.id}, entry=${posInState.entry}` : 'không thấy vị thế');
+          const gotPos = await waitFor(() => (posMsg && posMsg.positions.length === 1 ? posMsg : null),
+            8000, 'DB nhận trade:positions').catch(() => null);
+          check('Server6: chủ lệnh nhận trade:positions kèm SL/TP đã đặt',
+            !!gotPos && gotPos.positions[0].sl > 0 && gotPos.positions[0].tp > 0,
+            gotPos ? `sl=${gotPos.positions[0].sl}, tp=${gotPos.positions[0].tp}` : 'không nhận được');
+          const tradeId = gotPos ? gotPos.positions[0].id : null;
+          errT = null;
+          const pNow2 = roomT.state.priceXAU;
+          roomT.send('placeOrder', {
+            symbol: 'XAUUSD', side: 'BUY', lots: 0.01,
+            sl: Math.round((pNow2 + 5) * 100) / 100, // SL nằm TRÊN giá vào của BUY -> sai phía
+          });
+          const slErr = await waitFor(() => errT, 8000, 'DB nhận lỗi SL sai phía').catch(() => null);
+          check('Server6: BUY với SL trên giá vào -> server từ chối kèm lý do',
+            !!slErr && /SL phải THẤP hơn/.test(slErr.msg || ''), slErr ? slErr.msg : 'không có lỗi');
+          if (tradeId) {
+            posMsg = null;
+            roomT.send('closePosition', { id: tradeId });
+            const closedGone = await waitFor(() => {
+              let any = false;
+              roomG.state.positions.forEach((p) => { if (p.id === 'db' + tradeId) any = true; });
+              return !any ? true : null;
+            }, 10000, 'vị thế biến mất khỏi state sau đóng tay').catch(() => null);
+            const posEmpty = await waitFor(() => (posMsg && posMsg.positions.length === 0 ? posMsg : null),
+              8000, 'trade:positions rỗng sau đóng').catch(() => null);
+            check('Server6: đóng tay -> vị thế mất khỏi state + trade:positions rỗng',
+              !!closedGone && !!posEmpty);
+          }
+        }
+        await roomT.leave();
+        await roomG.leave();
+
+        // --- Endpoint admin: danh sách + xóa/reset tài khoản DB ---
+        const noTok = await fetch(`${BASE6}/admin/db-accounts`);
+        check('Admin: GET /admin/db-accounts không token -> 401', noTok.status === 401, `status=${noTok.status}`);
+        const memberTok = await fetch(`${BASE6}/admin/db-accounts`, {
+          headers: { 'X-Auth-Token': lgT.body.token },
+        });
+        check('Admin: GET /admin/db-accounts bằng token member -> 403', memberTok.status === 403, `status=${memberTok.status}`);
+        const ADMIN_PW6 = process.env.HALL_ADMIN_PASSWORD;
+        if (ADMIN_PW6) {
+          const lgA = await login6('admin', ADMIN_PW6);
+          const admH = { 'X-Auth-Token': lgA.body.token };
+          const listR = await fetch(`${BASE6}/admin/db-accounts`, { headers: admH });
+          const list = await listR.json().catch(() => []);
+          const rowT = Array.isArray(list) ? list.find((a) => a.login_username === 'trade_user') : null;
+          check('Admin: GET danh sách thấy trade_user, KHÔNG có password_hash',
+            listR.status === 200 && !!rowT && !('password_hash' in rowT) && String(rowT.tg_id) === '111222333',
+            `status=${listR.status}, found=${!!rowT}`);
+          const delMember = await fetch(`${BASE6}/admin/db-accounts/${rowT ? rowT.id : 0}`, {
+            method: 'DELETE', headers: { 'X-Auth-Token': lgT.body.token },
+          });
+          check('Admin: DELETE bằng token member -> 403', delMember.status === 403, `status=${delMember.status}`);
+          const delR = await fetch(`${BASE6}/admin/db-accounts/${rowT ? rowT.id : 0}`, {
+            method: 'DELETE', headers: admH,
+          });
+          check('Admin: DELETE bằng token admin -> 200', delR.status === 200, `status=${delR.status}`);
+          const lgDead = await login6('trade_user', 'trade123');
+          check('Admin: sau khi xóa, đăng nhập cũ chết (401)', lgDead.status === 401, `status=${lgDead.status}`);
+          const lgTwo = await login6('trade_two', 'trade456');
+          check('Admin: tài khoản DB khác (trade_two) vẫn nguyên vẹn sau khi xóa',
+            lgTwo.status === 200, `status=${lgTwo.status}`);
+          const sentBefore6 = tgCalls6.filter((c) => c.method === 'sendMessage').length;
+          await sendUpd6('/start', 111222333, 'trade_user');
+          const sentAfter6 = tgCalls6.filter((c) => c.method === 'sendMessage').pop();
+          check('Admin: tg_id vừa bị xóa nhắn /start -> được ĐĂNG KÝ LẠI từ đầu (hỏi tên)',
+            !!sentAfter6 && /TÊN ĐĂNG NHẬP/.test(sentAfter6.body.text || '')
+            && tgCalls6.filter((c) => c.method === 'sendMessage').length > sentBefore6,
+            sentAfter6 ? String(sentAfter6.body.text).slice(0, 50) : 'không có tin');
+        } else {
+          check('Admin: (bỏ qua ca xóa bằng admin — thiếu env HALL_ADMIN_PASSWORD)', true);
+        }
+      } finally {
+        server6.kill('SIGTERM');
+        tgMock6.close();
       }
     }
   } catch (e) {

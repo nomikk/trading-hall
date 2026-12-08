@@ -14,6 +14,9 @@ const { createMay } = require('./npcMay');
 const npcBridge = require('./npcBridge');
 const accounts = require('./accounts');
 const welfare = require('./welfare');
+const { db } = require('./db');
+const paperLedger = require('./paperLedger');
+const { createTradeEngine } = require('./tradeEngine');
 
 class Player extends Schema {}
 defineTypes(Player, {
@@ -51,9 +54,13 @@ const START_BALANCE = 10000;
 // INCENSE_COOLDOWN_MS ghi đè được — test dùng giá trị nhỏ).
 const INCENSE_COOLDOWN_RAW = parseInt(process.env.INCENSE_COOLDOWN_MS || '15000', 10);
 const INCENSE_COOLDOWN_MS = Number.isFinite(INCENSE_COOLDOWN_RAW) ? INCENSE_COOLDOWN_RAW : 15000;
-// Giao dịch paper TẠM TẮT theo yêu cầu của Diego: chỉ bật khi env
-// TRADING_ENABLED='1'. Tắt thì đặt/đóng lệnh bị từ chối, reset vẫn dùng được.
+// Quyền giao dịch paper (Diego đổi 08/12/2026): KHÔNG còn cờ toàn cục —
+// chỉ tài khoản DB (đăng ký qua Telegram) mới được trade; admin + Khách
+// vãng lai bị từ chối mọi thao tác lệnh ở server. Biến env TRADING_ENABLED
+// cũ chỉ còn phản chiếu vào state.tradingEnabled để tương thích client/test
+// cũ, KHÔNG quyết định quyền nữa.
 const TRADING_ENABLED = process.env.TRADING_ENABLED === '1';
+const TRADE_OFF_MSG = 'Giao dịch đang tạm tắt';
 const SYMBOLS = ['XAUUSD', 'EURUSD', 'BTCUSD'];
 
 function pnlOf(pos, price) {
@@ -83,6 +90,8 @@ class HallRoom extends Room {
     // ở đây chỉ giữ chỗ tạm sau onAuth + tra sessionId -> username khi leave.
     this.pendingUsers = new Map(); // username -> mốc thời gian (đã qua onAuth, chưa kịp join)
     this.sessionUser = new Map(); // sessionId -> username
+    this.sessionAcc = new Map(); // sessionId -> bản ghi auth (kèm isDb/accountId)
+    this.accountSessions = new Map(); // accountId (DB) -> sessionId đang online
     // Chat: giữ 50 tin gần nhất trong RAM, gửi lại cho người vừa join.
     this.chatLog = [];
     // Dâng hương: mốc dâng gần nhất theo username (cooldown phía server).
@@ -107,6 +116,27 @@ class HallRoom extends Room {
 
     this.feed = new Feed();
     this.feed.init();
+
+    // Engine paper trade cho tài khoản DB: giá lấy từ feed của phòng; vị
+    // thế đang mở nạp lại từ DB (restore) để canh SL/TP tiếp sau khi server
+    // khởi động lại. onClosed đồng bộ state + báo về client của chủ lệnh.
+    this.tradeEngine = createTradeEngine({
+      db,
+      paper: paperLedger,
+      priceOf: (symbol) => this.feed.price[symbol] || 0,
+      onClosed: (result) => this.onEngineClosed(result),
+    });
+    this.tradeEngine.restore().then(async (trades) => {
+      for (const t of trades) {
+        const acc = await db.getAccountById(t.account_id).catch(() => null);
+        this.addStatePos(t, acc ? (acc.display_name || acc.login_username) : 'Telegram');
+      }
+      // Ai đang online thì nhận lại trạng thái paper của mình.
+      for (const sessionId of this.accountSessions.values()) {
+        const c = this.clients.find((cl) => cl.sessionId === sessionId);
+        if (c) this.sendPaperState(c).catch(() => {});
+      }
+    }).catch((e) => console.error('[trade] restore vị thế lỗi:', e.message));
 
     const { npcs } = createNpcs();
     this.npcSims = npcs;
@@ -147,6 +177,8 @@ class HallRoom extends Room {
         floating += pos.pnl;
       }
       this.state.equity = this.state.balance + floating;
+      // Canh SL/TP cho vị thế của tài khoản DB (đóng lệnh qua onClosed).
+      this.tradeEngine.tick().catch((e) => console.error('[trade] tick lỗi:', e.message));
       this.may.tick(Date.now());
       this._tickCount++;
       if (this._tickCount % 5 === 0 && this.feed.ready) {
@@ -173,51 +205,62 @@ class HallRoom extends Room {
       client.send('proState', { pro: this.proSet.has(client.sessionId) });
     });
 
-    this.onMessage('placeOrder', (client, data) => {
-      if (!TRADING_ENABLED) return client.send('tradeError', { msg: 'Giao dịch đang tạm tắt' });
-      if (!this.proSet.has(client.sessionId)) return client.send('tradeError', { msg: 'Chưa bật Pro mode' });
-      if (!data || !SYMBOLS.includes(data.symbol) || !['BUY', 'SELL'].includes(data.side)) {
+    // Đặt lệnh paper: CHỈ tài khoản DB (Telegram). Mọi tài khoản khác bị từ
+    // chối ở server (kể cả khi client cố gửi) — client của họ hiện trạng
+    // thái tạm tắt như trước. SL/TP client gửi lên luôn là GIÁ đã quy đổi;
+    // engine kiểm tra lại tính hợp lệ theo giá vào thật.
+    this.onMessage('placeOrder', async (client, data) => {
+      const acc = this.sessionAcc.get(client.sessionId);
+      if (!acc || !acc.isDb) return client.send('tradeError', { msg: TRADE_OFF_MSG });
+      if (!data || !['BUY', 'SELL'].includes(data.side)) {
         return client.send('tradeError', { msg: 'Lệnh không hợp lệ' });
       }
-      const lots = Math.max(0.01, Math.min(10, +data.lots || 0.01));
-      const entry = this.feed.price[data.symbol];
-      if (!entry) return client.send('tradeError', { msg: 'Chưa có giá ' + data.symbol });
-      const pos = new TradePos();
-      pos.id = 'pos_' + ++this.posSeq;
-      const owner = this.state.players.get(client.sessionId);
-      pos.owner = owner ? owner.name : 'Pro';
-      pos.symbol = data.symbol;
-      pos.side = data.side;
-      pos.lots = lots;
-      pos.entry = entry;
-      pos.pnl = 0;
-      this.state.positions.push(pos);
+      try {
+        const trade = await this.tradeEngine.openPosition(acc.accountId, {
+          symbol: data.symbol || 'XAUUSD',
+          side: data.side,
+          lots: data.lots,
+          sl: data.sl, tp: data.tp,
+        });
+        const p = this.state.players.get(client.sessionId);
+        this.addStatePos(trade, p ? p.name : acc.displayName);
+        await this.sendPaperState(client);
+      } catch (e) {
+        client.send('tradeError', { msg: e.message || 'Đặt lệnh thất bại' });
+      }
     });
 
-    this.onMessage('closePosition', (client, data) => {
-      if (!TRADING_ENABLED) return client.send('tradeError', { msg: 'Giao dịch đang tạm tắt' });
-      if (!this.proSet.has(client.sessionId)) return client.send('tradeError', { msg: 'Chưa bật Pro mode' });
-      const idx = this.state.positions.findIndex((p) => p.id === (data && data.id));
-      if (idx < 0) return;
-      const pos = this.state.positions[idx];
-      const pnl = pnlOf(pos, this.feed.price[pos.symbol]);
-      this.state.balance += pnl;
-      this.state.positions.splice(idx, 1);
-      // Sổ cá nhân của NGƯỜI CHỐT lệnh: cộng đúng delta PnL của lệnh này,
-      // rồi kiểm tra hồi vốn trợ cấp (số dư có thể vừa rơi xuống dưới $10).
-      const closer = this.sessionUser.get(client.sessionId);
-      if (closer) {
-        welfare.ensure(closer, pos.owner);
-        welfare.applyTrade(closer, pnl);
-        this.syncWelfare(client.sessionId);
-        this.rescueCheck(client);
+    // Đóng vị thế: tài khoản DB đóng vị thế CỦA MÌNH theo trade id (engine
+    // tự kiểm tra chủ sở hữu). Tài khoản cứng -> từ chối như đặt lệnh.
+    this.onMessage('closePosition', async (client, data) => {
+      const acc = this.sessionAcc.get(client.sessionId);
+      if (!acc || !acc.isDb) return client.send('tradeError', { msg: TRADE_OFF_MSG });
+      const rawId = data && data.id;
+      const tradeId = typeof rawId === 'string' && rawId.startsWith('db')
+        ? Number(rawId.slice(2)) : Number(rawId);
+      if (!tradeId) return client.send('tradeError', { msg: 'Không thấy vị thế cần đóng' });
+      try {
+        await this.tradeEngine.closePosition(acc.accountId, tradeId, 'manual');
+        // Đồng bộ state + trạng thái paper do onEngineClosed đảm nhiệm.
+      } catch (e) {
+        client.send('tradeError', { msg: e.message || 'Đóng lệnh thất bại' });
       }
     });
 
     this.onMessage('resetPaper', (client) => {
+      const acc = this.sessionAcc.get(client.sessionId);
+      if (acc && acc.isDb) {
+        return client.send('tradeError', { msg: 'Tài khoản Telegram dùng sổ paper riêng — không có nút Reset, số dư dưới $10 sẽ được trợ cấp tự động' });
+      }
       if (!this.proSet.has(client.sessionId)) return;
       this.state.balance = START_BALANCE;
-      this.state.positions.splice(0, this.state.positions.length);
+      // Chỉ dọn các vị thế "dùng chung" cũ (pos_*); vị thế db_* thuộc sổ
+      // riêng của từng tài khoản Telegram, reset phòng không được đụng.
+      for (let i = this.state.positions.length - 1; i >= 0; i--) {
+        if (!String(this.state.positions[i].id).startsWith('db')) {
+          this.state.positions.splice(i, 1);
+        }
+      }
       // Sổ cá nhân của người reset: số dư + contributions cùng về mức khởi
       // điểm 500 (PnL về 0) và ghi log 'reset' — reset KHÔNG qua cơ chế hồi
       // vốn, để nút reset không thành đường vòng lách luật 1 lần/ngày.
@@ -256,22 +299,45 @@ class HallRoom extends Room {
     // --- Panel trợ cấp xã hội: phải đứng gần quầy (server tự kiểm tra) ---
     // Trả riêng cho người hỏi: số dư/PnL của họ + bảng PnL toàn sảnh + nhật
     // ký sự kiện gần nhất (sổ welfare.js).
-    this.onMessage('welfare:get', (client) => {
+    this.onMessage('welfare:get', async (client) => {
       const p = this.state.players.get(client.sessionId);
       const username = this.sessionUser.get(client.sessionId);
+      const acc = this.sessionAcc.get(client.sessionId);
       if (!p || !username) return;
       const d = Math.hypot(p.x - WELFARE.x, p.z - WELFARE.z);
       if (d > 3.6) return;
-      const a = welfare.ensure(username, p.name);
-      client.send('welfare:data', {
-        me: {
-          balance: a.balance,
-          pnl: welfare.pnlOf(a),
-          rescuedToday: a.lastRescueDay === welfare.dayKeyVN(),
-        },
-        board: welfare.board(),
-        log: welfare.recentLog(20),
-      });
+      try {
+        // Bảng + nhật ký TOÀN SẢNH luôn gộp cả 2 sổ: RAM (tài khoản cứng)
+        // và DB (tài khoản Telegram).
+        const dbBoard = await paperLedger.board().catch(() => []);
+        const dbLog = await paperLedger.recentLog(20).catch(() => []);
+        const board = [...welfare.board(), ...dbBoard].sort((x, y) => y.pnl - x.pnl);
+        const log = [...welfare.recentLog(20), ...dbLog]
+          .sort((x, y) => y.ts - x.ts).slice(0, 20);
+        if (acc && acc.isDb) {
+          // Tài khoản DB: phần "của mình" đọc từ sổ bền trong DB.
+          const a = await paperLedger.ensure(acc.accountId);
+          return client.send('welfare:data', {
+            me: {
+              balance: a.balance,
+              pnl: paperLedger.pnlOf(a),
+              rescuedToday: a.lastRescueDay === welfare.dayKeyVN(),
+            },
+            board, log,
+          });
+        }
+        const a = welfare.ensure(username, p.name);
+        client.send('welfare:data', {
+          me: {
+            balance: a.balance,
+            pnl: welfare.pnlOf(a),
+            rescuedToday: a.lastRescueDay === welfare.dayKeyVN(),
+          },
+          board, log,
+        });
+      } catch (e) {
+        console.error('[welfare] get lỗi:', e.message);
+      }
     });
 
     // Chat sảnh: tên + role lấy TỪ STATE của người gửi (không tin client tự
@@ -306,6 +372,74 @@ class HallRoom extends Room {
     // Đóng bảng / đi xa: phiên vào "tạm rời" 60s (xem npcMay.js).
     this.onMessage('npc:away', (client) => this.may.away(client.sessionId));
     this.onMessage('npc:end', (client) => this.may.end(client.sessionId));
+  }
+
+  // ---- Cầu nối engine paper (tài khoản DB) <-> state phòng ----
+
+  // Thêm vị thế DB vào state dùng chung (màn hình lớn + panel của mọi
+  // người): id dạng 'db<id lệnh>' để phân biệt vị thế dùng chung cũ.
+  addStatePos(trade, ownerName) {
+    if (!trade || this.state.positions.findIndex((p) => p.id === 'db' + trade.id) >= 0) return;
+    const pos = new TradePos();
+    pos.id = 'db' + trade.id;
+    pos.owner = ownerName || 'Telegram';
+    pos.symbol = trade.symbol;
+    pos.side = trade.side;
+    pos.lots = trade.lot;
+    pos.entry = trade.entry_price;
+    pos.pnl = 0;
+    this.state.positions.push(pos);
+  }
+
+  removeStatePos(tradeId) {
+    const idx = this.state.positions.findIndex((p) => p.id === 'db' + tradeId);
+    if (idx >= 0) this.state.positions.splice(idx, 1);
+  }
+
+  // Engine vừa đóng 1 lệnh (tay/SL/TP): bỏ khỏi state, cập nhật nhãn PnL
+  // của chủ lệnh và đẩy trạng thái paper mới về client của họ (nếu online).
+  onEngineClosed(result) {
+    const trade = result && result.trade;
+    if (!trade) return;
+    this.removeStatePos(trade.id);
+    const sessionId = this.accountSessions.get(trade.account_id);
+    if (!sessionId) return;
+    const client = this.clients.find((c) => c.sessionId === sessionId);
+    if (!client) return;
+    this.syncPaperPnl(sessionId).catch(() => {});
+    this.sendPaperState(client).catch(() => {});
+    if (result.rescue) {
+      try { client.send('welfare:notify', { balance: result.rescue.balance }); } catch { /* đã rời */ }
+    }
+  }
+
+  // Gửi riêng cho chủ tài khoản DB: sổ paper (số dư/PnL/đang thả nổi) +
+  // danh sách vị thế của chính họ kèm PnL trực tiếp.
+  async sendPaperState(client) {
+    const acc = this.sessionAcc.get(client.sessionId);
+    if (!acc || !acc.isDb) return;
+    const a = await paperLedger.ensure(acc.accountId);
+    const price = this.feed.price.XAUUSD || 0;
+    const positions = this.tradeEngine.positionsOf(acc.accountId).map((t) => ({
+      id: t.id, symbol: t.symbol, side: t.side, lots: t.lot,
+      entry: t.entry_price, sl: t.sl, tp: t.tp,
+      pnl: price ? pnlOf({ symbol: t.symbol, side: t.side, lots: t.lot, entry: t.entry_price }, price) : 0,
+    }));
+    client.send('trade:account', {
+      balance: a.balance,
+      pnl: paperLedger.pnlOf(a),
+      floating: this.tradeEngine.floatingOf(acc.accountId),
+    });
+    client.send('trade:positions', { positions });
+  }
+
+  // Đồng bộ PnL cá nhân (sổ DB) lên state người chơi cho tài khoản DB.
+  async syncPaperPnl(sessionId) {
+    const acc = this.sessionAcc.get(sessionId);
+    const p = this.state.players.get(sessionId);
+    if (!acc || !acc.isDb || !p) return;
+    const a = await paperLedger.get(acc.accountId);
+    if (a) p.pnl = paperLedger.pnlOf(a);
   }
 
   // Đồng bộ PnL cá nhân (sổ welfare) lên state người chơi để client vẽ
@@ -364,12 +498,30 @@ class HallRoom extends Room {
       this.pendingUsers.delete(acc.username);
       accounts.markOnline(acc.username);
       this.sessionUser.set(client.sessionId, acc.username);
-      // Sổ trợ cấp: lần đầu -> cấp 500 khởi điểm. Kiểm tra hồi vốn NGAY khi
-      // đăng nhập: số dư đang < $10 và hôm nay chưa cấp -> cấp luôn.
-      const wa = welfare.ensure(acc.username, acc.displayName);
-      p.pnl = welfare.pnlOf(wa);
-      loginRescue = welfare.checkRescue(acc.username);
-      if (loginRescue) p.pnl = welfare.pnlOf(welfare.get(acc.username));
+      this.sessionAcc.set(client.sessionId, acc);
+      if (acc.isDb) {
+        this.accountSessions.set(acc.accountId, client.sessionId);
+        // Tài khoản DB: sổ paper BỀN trong DB — kích hoạt lần đầu (cấp
+        // 500) + kiểm tra hồi vốn ngay khi vào sảnh, bất đồng bộ để không
+        // chặn join; xong thì đồng bộ nhãn PnL + gửi trạng thái paper.
+        paperLedger.ensure(acc.accountId)
+          .then(async () => {
+            const r = await paperLedger.checkRescue(acc.accountId);
+            await this.syncPaperPnl(client.sessionId);
+            if (r) {
+              try { client.send('welfare:notify', { balance: r.balance }); } catch { /* đã rời */ }
+            }
+            return this.sendPaperState(client);
+          })
+          .catch((e) => console.error('[paper] kích hoạt sổ khi join lỗi:', e.message));
+      } else {
+        // Sổ trợ cấp RAM: lần đầu -> cấp 500 khởi điểm. Kiểm tra hồi vốn
+        // NGAY khi đăng nhập: số dư đang < $10 và hôm nay chưa cấp -> cấp luôn.
+        const wa = welfare.ensure(acc.username, acc.displayName);
+        p.pnl = welfare.pnlOf(wa);
+        loginRescue = welfare.checkRescue(acc.username);
+        if (loginRescue) p.pnl = welfare.pnlOf(welfare.get(acc.username));
+      }
     }
     if (this.feed.ready) client.send('candles', { candles: this.feed.snapshot(), status: this.feed.status });
     // Gửi trễ 150ms: colyseus.js bỏ qua message tới trước khi client kịp
@@ -379,6 +531,8 @@ class HallRoom extends Room {
         client.send('chatHistory', { messages: this.chatLog });
         client.send('npc:status', this.may.status());
         if (loginRescue) client.send('welfare:notify', { balance: loginRescue.balance });
+        const acc2 = this.sessionAcc.get(client.sessionId);
+        if (acc2 && acc2.isDb) this.sendPaperState(client).catch(() => {});
       } catch { /* client đã rời */ }
     }, 150);
     console.log(`[hall] ${p.name} (${p.role}) vào sảnh (${this.clients.length}/20)`);
@@ -389,6 +543,11 @@ class HallRoom extends Room {
     this.state.players.delete(client.sessionId);
     this.proSet.delete(client.sessionId);
     this.may.onLeave(client.sessionId); // đang chat với Mây mà rời phòng -> nhả khóa phiên
+    const acc = this.sessionAcc.get(client.sessionId);
+    if (acc && acc.isDb && this.accountSessions.get(acc.accountId) === client.sessionId) {
+      this.accountSessions.delete(acc.accountId);
+    }
+    this.sessionAcc.delete(client.sessionId);
     const username = this.sessionUser.get(client.sessionId);
     if (username) {
       this.sessionUser.delete(client.sessionId);

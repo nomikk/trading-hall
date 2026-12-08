@@ -36,7 +36,81 @@ const MIGRATIONS = [
      key TEXT PRIMARY KEY,
      value TEXT
    )`,
+  // Sổ paper BỀN cho tài khoản DB (Diego chốt 08/12/2026): cấp 500 lần đầu,
+  // trợ cấp < $10 về 500 tối đa 1 lần/ngày — cùng quy tắc welfare.js bản RAM.
+  `CREATE TABLE IF NOT EXISTS paper_accounts (
+     account_id INTEGER PRIMARY KEY REFERENCES accounts(id),
+     balance NUMERIC NOT NULL,
+     contributions NUMERIC NOT NULL,
+     last_rescue_date DATE NULL,
+     created_at TIMESTAMPTZ DEFAULT now()
+   )`,
+  // Nhật ký lệnh paper: status 'open' chính là vị thế đang mở (khôi phục
+  // canh SL/TP khi server boot lại); đóng lệnh ghi exit/pnl/close_reason.
+  `CREATE TABLE IF NOT EXISTS trades (
+     id SERIAL PRIMARY KEY,
+     account_id INTEGER NOT NULL REFERENCES accounts(id),
+     symbol TEXT NOT NULL,
+     side TEXT NOT NULL,
+     lot NUMERIC NOT NULL,
+     entry_price NUMERIC NOT NULL,
+     exit_price NUMERIC NULL,
+     sl NUMERIC NULL,
+     tp NUMERIC NULL,
+     status TEXT NOT NULL DEFAULT 'open',
+     opened_at TIMESTAMPTZ DEFAULT now(),
+     closed_at TIMESTAMPTZ NULL,
+     close_reason TEXT NULL,
+     pnl NUMERIC NULL
+   )`,
+  // Sự kiện sổ paper (init/rescue/trade) để panel trợ cấp hiện nhật ký cho
+  // tài khoản DB giống hệt bản RAM.
+  `CREATE TABLE IF NOT EXISTS paper_events (
+     id SERIAL PRIMARY KEY,
+     account_id INTEGER NOT NULL REFERENCES accounts(id),
+     type TEXT NOT NULL,
+     amount NUMERIC NOT NULL DEFAULT 0,
+     ts TIMESTAMPTZ DEFAULT now()
+   )`,
 ];
+
+const numOrNull = (v) => (v === null || v === undefined ? null : Number(v));
+
+function normPaper(r) {
+  if (!r) return null;
+  return {
+    account_id: Number(r.account_id),
+    balance: Number(r.balance),
+    contributions: Number(r.contributions),
+    // pg trả DATE thành chuỗi 'YYYY-MM-DD' hoặc Date — chuẩn hóa về chuỗi.
+    last_rescue_date: r.last_rescue_date
+      ? (r.last_rescue_date instanceof Date
+        ? r.last_rescue_date.toISOString().slice(0, 10)
+        : String(r.last_rescue_date).slice(0, 10))
+      : null,
+    created_at: r.created_at || null,
+  };
+}
+
+function normTrade(r) {
+  if (!r) return null;
+  return {
+    id: Number(r.id),
+    account_id: Number(r.account_id),
+    symbol: r.symbol,
+    side: r.side,
+    lot: Number(r.lot),
+    entry_price: Number(r.entry_price),
+    exit_price: numOrNull(r.exit_price),
+    sl: numOrNull(r.sl),
+    tp: numOrNull(r.tp),
+    status: r.status,
+    opened_at: r.opened_at ? new Date(r.opened_at).getTime() : null,
+    closed_at: r.closed_at ? new Date(r.closed_at).getTime() : null,
+    close_reason: r.close_reason || null,
+    pnl: numOrNull(r.pnl),
+  };
+}
 
 function normRow(r) {
   if (!r) return null;
@@ -135,6 +209,101 @@ function createPgDb(connectionString) {
         [key, value],
       );
     },
+    // ---- Sổ paper + lệnh (tài khoản DB) ----
+    async getPaperAccount(accountId) {
+      const rows = await query('SELECT * FROM paper_accounts WHERE account_id = $1', [accountId]);
+      return normPaper(rows[0]);
+    },
+    async createPaperAccount(accountId, balance, contributions) {
+      const rows = await query(
+        `INSERT INTO paper_accounts (account_id, balance, contributions)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (account_id) DO NOTHING RETURNING *`,
+        [accountId, balance, contributions],
+      );
+      return rows[0] ? normPaper(rows[0]) : this.getPaperAccount(accountId);
+    },
+    async updatePaperAccount(accountId, { balance, contributions, lastRescueDate }) {
+      const rows = await query(
+        `UPDATE paper_accounts SET balance = $1, contributions = $2, last_rescue_date = $3
+         WHERE account_id = $4 RETURNING *`,
+        [balance, contributions, lastRescueDate || null, accountId],
+      );
+      return normPaper(rows[0]);
+    },
+    async insertTrade({ accountId, symbol, side, lot, entryPrice, sl, tp }) {
+      const rows = await query(
+        `INSERT INTO trades (account_id, symbol, side, lot, entry_price, sl, tp)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [accountId, symbol, side, lot, entryPrice, sl || null, tp || null],
+      );
+      return normTrade(rows[0]);
+    },
+    async getTrade(id) {
+      const rows = await query('SELECT * FROM trades WHERE id = $1', [id]);
+      return normTrade(rows[0]);
+    },
+    async closeTrade(id, { exitPrice, pnl, closeReason }) {
+      const rows = await query(
+        `UPDATE trades SET status = 'closed', exit_price = $1, pnl = $2,
+           close_reason = $3, closed_at = now()
+         WHERE id = $4 AND status = 'open' RETURNING *`,
+        [exitPrice, pnl, closeReason, id],
+      );
+      return normTrade(rows[0]);
+    },
+    async listOpenTrades() {
+      const rows = await query(`SELECT * FROM trades WHERE status = 'open' ORDER BY id`);
+      return rows.map(normTrade);
+    },
+    async listOpenTradesByAccount(accountId) {
+      const rows = await query(
+        `SELECT * FROM trades WHERE status = 'open' AND account_id = $1 ORDER BY id`, [accountId]);
+      return rows.map(normTrade);
+    },
+    async addPaperEvent(accountId, type, amount) {
+      await query('INSERT INTO paper_events (account_id, type, amount) VALUES ($1, $2, $3)',
+        [accountId, type, amount || 0]);
+    },
+    // Nhật ký paper toàn sảnh (mới nhất trước) kèm tên hiển thị.
+    async listRecentPaperEvents(limit = 20) {
+      const rows = await query(
+        `SELECT e.ts, e.type, e.amount, a.display_name, a.login_username
+         FROM paper_events e JOIN accounts a ON a.id = e.account_id
+         ORDER BY e.id DESC LIMIT $1`, [limit]);
+      return rows.map((r) => ({
+        ts: r.ts ? new Date(r.ts).getTime() : Date.now(),
+        name: r.display_name || r.login_username,
+        type: r.type, amount: Number(r.amount),
+      }));
+    },
+    // Bảng PnL phần DB: mọi paper_accounts kèm tên.
+    async paperBoard() {
+      const rows = await query(
+        `SELECT p.account_id, p.balance, p.contributions, a.display_name, a.login_username
+         FROM paper_accounts p JOIN accounts a ON a.id = p.account_id`);
+      return rows.map((r) => ({
+        account_id: Number(r.account_id),
+        name: r.display_name || r.login_username,
+        balance: Number(r.balance), contributions: Number(r.contributions),
+      }));
+    },
+    // Xóa tài khoản DB + toàn bộ dữ liệu gắn theo (admin dùng để reset cho
+    // Diego test lại luồng bot). Chỉ xóa trong các bảng DB — tài khoản cứng
+    // không nằm ở đây nên không bị ảnh hưởng.
+    async deleteAccount(id) {
+      const acc = await this.getAccountById(id);
+      if (!acc) return false;
+      await query('DELETE FROM trades WHERE account_id = $1', [id]);
+      await query('DELETE FROM paper_events WHERE account_id = $1', [id]);
+      await query('DELETE FROM paper_accounts WHERE account_id = $1', [id]);
+      await query('DELETE FROM accounts WHERE id = $1', [id]);
+      return true;
+    },
+    async listAccounts() {
+      const rows = await query('SELECT * FROM accounts ORDER BY id');
+      return rows.map(normRow);
+    },
     async close() { await pool.end(); },
   };
 }
@@ -143,7 +312,12 @@ function createPgDb(connectionString) {
 function createMemoryDb() {
   const byId = new Map();
   const settings = new Map();
+  const paper = new Map();   // account_id -> paper_accounts row
+  const trades = new Map();  // id -> trades row
+  const events = [];         // paper_events rows (kèm _seq để sắp xếp)
   let nextId = 1;
+  let nextTradeId = 1;
+  let eventSeq = 0;
 
   function findBy(pred) {
     for (const acc of byId.values()) if (pred(acc)) return { ...acc };
@@ -192,6 +366,96 @@ function createMemoryDb() {
     },
     async getSetting(key) { return settings.has(key) ? settings.get(key) : null; },
     async setSetting(key, value) { settings.set(key, String(value)); },
+    // ---- Sổ paper + lệnh (mô phỏng đúng interface bản pg) ----
+    async getPaperAccount(accountId) {
+      const p = paper.get(Number(accountId));
+      return p ? { ...p } : null;
+    },
+    async createPaperAccount(accountId, balance, contributions) {
+      const id = Number(accountId);
+      if (!paper.has(id)) {
+        paper.set(id, {
+          account_id: id, balance, contributions,
+          last_rescue_date: null, created_at: new Date().toISOString(),
+        });
+      }
+      return { ...paper.get(id) };
+    },
+    async updatePaperAccount(accountId, { balance, contributions, lastRescueDate }) {
+      const p = paper.get(Number(accountId));
+      if (!p) return null;
+      p.balance = balance; p.contributions = contributions;
+      p.last_rescue_date = lastRescueDate || null;
+      return { ...p };
+    },
+    async insertTrade({ accountId, symbol, side, lot, entryPrice, sl, tp }) {
+      const t = {
+        id: nextTradeId++, account_id: Number(accountId), symbol, side,
+        lot, entry_price: entryPrice, exit_price: null,
+        sl: sl || null, tp: tp || null, status: 'open',
+        opened_at: Date.now(), closed_at: null, close_reason: null, pnl: null,
+      };
+      trades.set(t.id, t);
+      return { ...t };
+    },
+    async getTrade(id) {
+      const t = trades.get(Number(id));
+      return t ? { ...t } : null;
+    },
+    async closeTrade(id, { exitPrice, pnl, closeReason }) {
+      const t = trades.get(Number(id));
+      if (!t || t.status !== 'open') return null;
+      t.status = 'closed'; t.exit_price = exitPrice; t.pnl = pnl;
+      t.close_reason = closeReason; t.closed_at = Date.now();
+      return { ...t };
+    },
+    async listOpenTrades() {
+      return [...trades.values()].filter((t) => t.status === 'open').map((t) => ({ ...t }));
+    },
+    async listOpenTradesByAccount(accountId) {
+      return [...trades.values()]
+        .filter((t) => t.status === 'open' && t.account_id === Number(accountId))
+        .map((t) => ({ ...t }));
+    },
+    async addPaperEvent(accountId, type, amount) {
+      events.push({
+        account_id: Number(accountId), type, amount: amount || 0,
+        ts: Date.now(), _seq: ++eventSeq,
+      });
+    },
+    async listRecentPaperEvents(limit = 20) {
+      return events.slice(-limit).reverse().map((e) => {
+        const acc = byId.get(e.account_id);
+        return {
+          ts: e.ts, name: acc ? (acc.display_name || acc.login_username) : '?',
+          type: e.type, amount: e.amount,
+        };
+      });
+    },
+    async paperBoard() {
+      return [...paper.values()].map((p) => {
+        const acc = byId.get(p.account_id);
+        return {
+          account_id: p.account_id,
+          name: acc ? (acc.display_name || acc.login_username) : '?',
+          balance: p.balance, contributions: p.contributions,
+        };
+      });
+    },
+    async deleteAccount(id) {
+      const nid = Number(id);
+      if (!byId.has(nid)) return false;
+      byId.delete(nid);
+      paper.delete(nid);
+      for (const [tid, t] of trades) if (t.account_id === nid) trades.delete(tid);
+      for (let i = events.length - 1; i >= 0; i--) {
+        if (events[i].account_id === nid) events.splice(i, 1);
+      }
+      return true;
+    },
+    async listAccounts() {
+      return [...byId.values()].map((a) => ({ ...a }));
+    },
     async close() { /* không có gì để đóng */ },
     _dump() { return [...byId.values()].map((a) => ({ ...a })); }, // chỉ cho test
   };
