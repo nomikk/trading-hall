@@ -26,6 +26,14 @@
 // 16) Trí nhớ Mây khóa theo định danh ổn định: tài khoản DB -> 'db:<id>' +
 //     lưu DB (hydrate/write-through/restart vẫn nhớ); tài khoản khác nhau
 //     không lẫn; không khóa theo sessionId.
+// 17) Lời khấn dâng hương (backlog Mục 1+3): danh sách đúng nguyên văn
+//     Diego duyệt; xác suất ô hiếm tại 3 mốc PnL; server cấp bảng chọn,
+//     giả mạo câu hiếm bị denied 'prayer' không tốn cooldown; chọn câu
+//     thường -> incense:event mang đúng lời khấn (bong bóng phía client).
+// 18) Camera khấn fit-to-frame (Mục 2) + Quick Navigator (Mục 4): toán
+//     camera (dist tăng theo separation, kẹp min/max, tâm = trung điểm);
+//     8 zone đầy đủ + khớp layout/module dùng chung; nhận diện cảm ứng;
+//     teleport qua 'move' đồng bộ vị trí cho client khác.
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -671,6 +679,120 @@ async function main() {
     check('Hương: đứng cách lư 5.7m (ngoài bán kính 5.1m) -> denied reason "far"',
       !!deniedFar && deniedFar.reason === 'far',
       deniedFar ? `reason=${deniedFar.reason}` : 'không nhận được denied');
+
+    // === GIAI ĐOẠN 2 — Lời khấn (Mục 1+3) + camera (Mục 2) + Quick
+    // Navigator (Mục 4) của backlog nâng cấp ===
+    const PM2 = require('../server/prayerMath');
+    check('Khấn: danh sách THƯỜNG đúng nguyên văn Diego duyệt (6 câu)',
+      JSON.stringify(PM2.PRAYER_COMMON) === JSON.stringify([
+        'Khấn ông địa phù hộ, nến xanh phủ kín màn hình.',
+        'Cầu cho tay không run, lệnh không vội, tâm không loạn.',
+        'Xin cho con cắt lỗ đúng lúc, chốt lời không tham.',
+        'Hôm nay con chỉ xin hòa vốn, lãi là lộc thêm.',
+        'Cầu cho con ngủ ngon, không giật mình mở app lúc 2 giờ sáng.',
+        'All money back my home!!!',
+      ]));
+    check('Khấn: danh sách HIẾM đúng nguyên văn Diego duyệt (5 câu)',
+      JSON.stringify(PM2.PRAYER_RARE) === JSON.stringify([
+        'Con cháy gần hết rồi, xin một nến thần cứu con về bờ.',
+        'Lạy ông, con xin đảo chiều ngay tại đây — con hứa về bờ là nghỉ.',
+        'Tài khoản con còn dưới 10 đô, xin lộc rơi lộc vãi cho con hồi sinh.',
+        'Con xin lấy vía Loki bẻ cong dòng thời gian, cho cây nến này quay đầu.',
+        'Đốt hết vận xui hôm nay vào lư này, mai con làm lại từ đầu.',
+      ]));
+    check('Khấn: xác suất ô hiếm tại 3 mốc PnL (0 -> 0.20, -250 -> 0.45, -1500 -> ~0.629)',
+      Math.abs(PM2.pRare(0) - 0.2) < 1e-9 && Math.abs(PM2.pRare(-250) - 0.45) < 1e-9
+        && Math.abs(PM2.pRare(-1500) - 0.6286) < 0.001 && PM2.pRare(500) === 0.2,
+      `p(0)=${PM2.pRare(0)} p(-250)=${PM2.pRare(-250)} p(-1500)=${PM2.pRare(-1500)}`);
+    // Camera fit-to-frame: khoảng cách tăng theo separation, kẹp min/max,
+    // tâm = trung điểm, camera luôn trong sảnh (phía trong phòng).
+    const camA = PM2.incenseCamFrame(0, 14.4, 0, 16.6, 72);
+    const camB = PM2.incenseCamFrame(3.5, 12.1, 0, 16.6, 72);
+    const camFar = PM2.incenseCamFrame(0, -20, 0, 16.6, 72);
+    check('Camera khấn: dist tăng theo separation và bị kẹp [4.5, 11]',
+      camA.dist >= 4.5 && camB.dist > camA.dist && camFar.dist === 11,
+      `d1=${camA.dist.toFixed(2)} d2=${camB.dist.toFixed(2)} dFar=${camFar.dist}`);
+    check('Camera khấn: tâm khung = trung điểm người<->lư, camera ở trong sảnh',
+      Math.abs(camA.midX) < 1e-9 && Math.abs(camA.midZ - 15.5) < 1e-9
+        && Math.abs(camA.camX) <= 18.4 && camA.camZ <= 16.9 && camA.camZ >= -16.8
+        && Math.abs(Math.hypot(camA.camX - camA.midX, camA.camZ - camA.midZ) - camA.dist) < 0.01,
+      `mid=(${camA.midX},${camA.midZ}) cam=(${camA.camX.toFixed(1)},${camA.camZ.toFixed(1)})`);
+    // Navigator: dữ liệu 8 zone đầy đủ + khớp giữa layout server và module.
+    const layout2 = require('../server/layout');
+    check('Navigator: 8 zone, mỗi zone đủ điểm đứng + điểm nhìn + hành động',
+      PM2.NAV_ZONES.length === 8 && PM2.NAV_ZONES.every((z) => z.id && z.icon && z.label
+        && typeof z.x === 'number' && typeof z.z === 'number'
+        && typeof z.lookX === 'number' && typeof z.lookZ === 'number' && z.action
+        && (z.action !== 'seat' || !!z.seatId)),
+      PM2.NAV_ZONES.map((z) => z.id).join(','));
+    check('Navigator: bảng zone ở layout server khớp module dùng chung',
+      JSON.stringify(layout2.NAV_ZONES) === JSON.stringify(PM2.NAV_ZONES));
+    check('Navigator: điểm đứng các zone chức năng nằm trong bán kính tương tác của server',
+      Math.hypot(PM2.NAV_ZONES.find((z) => z.id === 'incense').x - 0, PM2.NAV_ZONES.find((z) => z.id === 'incense').z - 16.6) <= 5.1
+        && Math.hypot(PM2.NAV_ZONES.find((z) => z.id === 'welfare').x - 18.3, PM2.NAV_ZONES.find((z) => z.id === 'welfare').z - 9.8) <= 3.6
+        && Math.hypot(PM2.NAV_ZONES.find((z) => z.id === 'may').x - (-17.55), PM2.NAV_ZONES.find((z) => z.id === 'may').z - 10.4) <= 3.4);
+    check('Navigator: nhận diện cảm ứng (ontouchstart / maxTouchPoints)',
+      PM2.isTouchDevice({}, { maxTouchPoints: 0 }) === false
+        && PM2.isTouchDevice({ ontouchstart: null }, {}) === true
+        && PM2.isTouchDevice({}, { maxTouchPoints: 2 }) === true
+        && PM2.isTouchDevice(null, null) === false);
+    const fs = require('fs');
+    const clientHtml2 = fs.readFileSync(path.join(__dirname, '..', 'client', 'index.html'), 'utf8');
+    const clientMain2 = fs.readFileSync(path.join(__dirname, '..', 'client', 'main.js'), 'utf8');
+    check('Client: index.html có bảng chọn khấn + thanh navigator + nạp prayerMath.js',
+      clientHtml2.includes('prayer-overlay') && clientHtml2.includes('nav-bar') && clientHtml2.includes('prayerMath.js'));
+    check('Client: main.js có luồng xin bảng khấn + navGo + bong bóng lời khấn',
+      clientMain2.includes("room.send('incense:panel'") && clientMain2.includes('function navGo')
+        && clientMain2.includes('showSpeechBubble') && clientMain2.includes("classList.add('touch')"));
+    check('Client: ghế của zone sofa/meeting tồn tại trong SEATS phía client',
+      clientMain2.includes("id: 'sofa_2'") && clientMain2.includes('chair_${SEATS.length}'));
+    check('prayerMath.js hai bản server/client giống hệt nhau',
+      fs.readFileSync(path.join(__dirname, '..', 'server', 'prayerMath.js'), 'utf8')
+        === fs.readFileSync(path.join(__dirname, '..', 'client', 'prayerMath.js'), 'utf8'));
+
+    // Luồng khấn qua server thật: A về gần lư, xin bảng -> server cấp 6
+    // câu thường (+ hiếm hoặc không); giả mạo câu hiếm -> denied 'prayer'
+    // và KHÔNG tốn cooldown; chọn câu thường -> event mang đúng lời khấn.
+    await sleep(900); // hết cooldown 700ms của test từ offer trước
+    roomA.send('move', { x: 0, y: 0, z: 13, rotY: 0, anim: 'idle', sitId: '' });
+    await sleep(300);
+    let panelData = null;
+    roomA.onMessage('incense:panelData', (m) => { panelData = m; });
+    roomA.send('incense:panel', {});
+    const pd = await waitFor(() => panelData, 8000, 'A nhận incense:panelData').catch(() => null);
+    check('Khấn: server cấp bảng gồm đúng 6 câu thường; ô hiếm (nếu có) thuộc kho hiếm',
+      !!pd && JSON.stringify(pd.common) === JSON.stringify(PM2.PRAYER_COMMON)
+        && (pd.rare === null || PM2.PRAYER_RARE.includes(pd.rare)),
+      pd ? `rare=${pd.rare}` : 'không có panelData');
+    const evCountBeforeForge = incenseEvents.filter((e) => e.displayName === 'Khách vãng lai 1').length;
+    const forgedRare = PM2.PRAYER_RARE.find((t) => t !== (pd && pd.rare));
+    incenseDenied = null;
+    roomA.send('incense:offer', { anim: 'vai', prayer: { text: forgedRare, rare: true } });
+    const deniedPrayer = await waitFor(() => incenseDenied, 8000, 'A nhận denied prayer').catch(() => null);
+    await sleep(400);
+    check('Khấn: giả mạo câu hiếm không được cấp -> denied "prayer", không broadcast',
+      !!deniedPrayer && deniedPrayer.reason === 'prayer'
+        && incenseEvents.filter((e) => e.displayName === 'Khách vãng lai 1').length === evCountBeforeForge,
+      deniedPrayer ? `reason=${deniedPrayer.reason}` : 'không có denied');
+    roomA.send('incense:offer', { anim: 'vai', prayer: { text: PM2.PRAYER_COMMON[0], rare: false } });
+    const evPrayer = await waitFor(
+      () => incenseEvents.filter((e) => e.displayName === 'Khách vãng lai 1' && e.prayer)[0] || null,
+      8000, 'B nhận incense:event kèm lời khấn').catch(() => null);
+    check('Khấn: mở bảng không chọn không tốn cooldown + chọn câu thường -> event mang đúng câu + rare=false',
+      !!evPrayer && evPrayer.prayer.text === PM2.PRAYER_COMMON[0] && evPrayer.prayer.rare === false,
+      evPrayer ? JSON.stringify(evPrayer.prayer) : 'không có event kèm prayer');
+    // Teleport kiểu navigator: A "nhảy" tới điểm zone Màn hình lớn bằng
+    // move thường -> B thấy A ở đúng điểm đó qua state đồng bộ.
+    const screenZone = PM2.NAV_ZONES.find((z) => z.id === 'screen');
+    roomA.send('move', { x: screenZone.x, y: 0, z: screenZone.z, rotY: 0, anim: 'idle', sitId: '' });
+    const aAtZone = await waitFor(() => {
+      const p = roomB.state.players.get(roomA.sessionId);
+      return p && Math.hypot(p.x - screenZone.x, p.z - screenZone.z) < 0.6 ? p : null;
+    }, 8000, 'B thấy A tại điểm zone screen').catch(() => null);
+    check('Navigator: vị trí teleport qua move khớp cho client khác (zone Màn hình lớn)',
+      !!aAtZone, aAtZone ? `A=(${aAtZone.x.toFixed(1)},${aAtZone.z.toFixed(1)})` : 'chưa đồng bộ');
+    roomA.send('move', { x: 0, y: 0, z: 13, rotY: 0, anim: 'idle', sitId: '' });
+    await sleep(300);
 
     // --- NPC Mây: phiên trò chuyện ở quầy cafe (npcMay.js) — tối đa 3
     // phiên SONG SONG (nâng cấp 08/12/2026): A + B mở cùng lúc, chat độc

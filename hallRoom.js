@@ -18,6 +18,7 @@ const { db } = require('./db');
 const paperLedger = require('./paperLedger');
 const { createTradeEngine } = require('./tradeEngine');
 const chatStore = require('./chatStore');
+const { PRAYER_COMMON, PRAYER_RARE, pRare } = require('./prayerMath');
 
 class Player extends Schema {}
 defineTypes(Player, {
@@ -115,6 +116,10 @@ class HallRoom extends Room {
     });
     // Dâng hương: mốc dâng gần nhất theo username (cooldown phía server).
     this.incenseLast = new Map();
+    // Bảng chọn lời khấn đang mở: username -> { rareText, expires }.
+    // SERVER quyết định ô hiếm (xác suất theo PnL) + câu hiếm; client chỉ
+    // được chọn đúng những gì bảng đã cấp (chống giả mạo câu hiếm).
+    this.incensePanels = new Map();
 
     // NPC Mây (quầy cafe): module hội thoại riêng giữ trạng thái phiên 1-1,
     // khóa/bận, trí nhớ khách. Room chỉ chuyển tiếp message + tick 1s.
@@ -293,14 +298,49 @@ class HallRoom extends Room {
       }
     });
 
-    // --- Khu dâng hương: server kiểm khoảng cách + cooldown 15s/người ---
-    // Hợp lệ -> broadcast cho cả phòng (mọi client chạy khói burst + avatar
-    // người dâng cúi chào). Không hợp lệ -> 'incense:denied' riêng cho
-    // người gửi để client hủy cutscene + hiện thời gian chờ còn lại.
-    // Client gửi kèm anim đã tung ngẫu nhiên theo PnL của người dâng:
-    // 'vai' (vái đứng 3 nhịp) | 'lay' (lạy quỳ 1 lần). Server chỉ chấp
-    // nhận đúng 2 giá trị này, sai/thiếu -> 'vai'; anim được đưa vào
-    // broadcast để mọi client chạy đúng animation cho avatar người dâng.
+    // --- Khu dâng hương: bảng chọn lời khấn + nghi lễ (backlog Mục 1) ---
+    // 'incense:panel': client xin nội dung bảng chọn. Server kiểm khoảng
+    // cách + cooldown, tự tung xác suất ô HIẾM theo PnL của người xin (sổ
+    // DB nếu tài khoản DB, sổ RAM nếu tài khoản cứng) và cấp câu hiếm —
+    // client không tự quyết được. Mở bảng KHÔNG tốn cooldown; cooldown
+    // 15s chỉ tính từ lúc nghi lễ thật sự bắt đầu ('incense:offer' đạt).
+    this.onMessage('incense:panel', async (client) => {
+      const p = this.state.players.get(client.sessionId);
+      const username = this.sessionUser.get(client.sessionId);
+      const acc = this.sessionAcc.get(client.sessionId);
+      if (!p || !username) return;
+      const d = Math.hypot(p.x - INCENSE.x, p.z - INCENSE.z);
+      if (d > 5.1) return client.send('incense:panelData', { error: 'far' });
+      const now = Date.now();
+      const remain = INCENSE_COOLDOWN_MS - (now - (this.incenseLast.get(username) || 0));
+      if (remain > 0) return client.send('incense:panelData', { error: 'cooldown', remainMs: remain });
+      let pnl = 0;
+      try {
+        if (acc && acc.isDb) {
+          const a = await paperLedger.get(acc.accountId);
+          if (a) pnl = paperLedger.pnlOf(a);
+        } else {
+          const a = welfare.get(username);
+          if (a) pnl = welfare.pnlOf(a);
+        }
+      } catch { /* lỗi đọc sổ -> coi PnL 0, bảng vẫn mở bình thường */ }
+      const rareText = Math.random() < pRare(pnl)
+        ? PRAYER_RARE[Math.floor(Math.random() * PRAYER_RARE.length)]
+        : null;
+      this.incensePanels.set(username, { rareText, expires: now + 60000 });
+      client.send('incense:panelData', { common: PRAYER_COMMON, rare: rareText });
+    });
+
+    // 'incense:offer': server kiểm khoảng cách + cooldown 15s/người. Hợp
+    // lệ -> broadcast cho cả phòng (khói burst + avatar cúi chào + BONG
+    // BÓNG lời khấn trên đầu người dâng). Không hợp lệ -> 'incense:denied'
+    // riêng cho người gửi để client hủy cutscene + hiện thời gian chờ.
+    // Client gửi kèm anim đã tung ngẫu nhiên theo PnL: 'vai' | 'lay'
+    // (sai/thiếu -> 'vai') và prayer { text, rare } đã chọn từ bảng.
+    // Câu THƯỜNG phải thuộc danh sách duyệt; câu HIẾM phải trùng đúng
+    // câu server đã cấp trong bảng đang mở của chính người đó (chưa hết
+    // hạn 60s) — sai -> denied reason 'prayer', KHÔNG tính cooldown.
+    // Không gửi prayer (luồng cũ) -> nghi lễ chạy không lời khấn.
     this.onMessage('incense:offer', (client, data) => {
       const p = this.state.players.get(client.sessionId);
       const username = this.sessionUser.get(client.sessionId);
@@ -312,9 +352,26 @@ class HallRoom extends Room {
       const now = Date.now();
       const remain = INCENSE_COOLDOWN_MS - (now - (this.incenseLast.get(username) || 0));
       if (remain > 0) return client.send('incense:denied', { remainMs: remain, reason: 'cooldown' });
+      let prayer = null;
+      if (data && data.prayer && typeof data.prayer.text === 'string') {
+        const text = data.prayer.text;
+        if (data.prayer.rare === true) {
+          const panel = this.incensePanels.get(username);
+          if (!panel || panel.rareText !== text || now > panel.expires) {
+            return client.send('incense:denied', { remainMs: 0, reason: 'prayer' });
+          }
+          prayer = { text, rare: true };
+        } else {
+          if (!PRAYER_COMMON.includes(text)) {
+            return client.send('incense:denied', { remainMs: 0, reason: 'prayer' });
+          }
+          prayer = { text, rare: false };
+        }
+      }
       this.incenseLast.set(username, now);
+      this.incensePanels.delete(username);
       const anim = data && data.anim === 'lay' ? 'lay' : 'vai';
-      this.broadcast('incense:event', { sessionId: client.sessionId, displayName: p.name, anim });
+      this.broadcast('incense:event', { sessionId: client.sessionId, displayName: p.name, anim, prayer });
     });
 
     // --- Panel trợ cấp xã hội: phải đứng gần quầy (server tự kiểm tra) ---

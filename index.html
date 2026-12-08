@@ -222,6 +222,17 @@ setTimeout(function () {
     </div>
   </div>
 
+  <div id="prayer-overlay" class="overlay" style="display:none">
+    <div class="overlay-inner closet-inner prayer-inner">
+      <p class="ov-title">🪔 Chọn lời khấn</p>
+      <p class="ov-sub">Chọn một lời khấn rồi mới dâng hương. Đóng bảng mà không chọn thì không tốn lượt chờ.</p>
+      <div id="prayer-list"><p class="wf-empty">Đang xin bảng khấn…</p></div>
+      <button type="button" class="ov-close-btn" id="prayer-close">Đóng</button>
+    </div>
+  </div>
+
+  <nav id="nav-bar" style="display:none" aria-label="Điều hướng nhanh theo khu"></nav>
+
   <div id="closet-overlay" class="overlay" style="display:none">
     <div class="overlay-inner closet-inner">
       <p class="ov-title">🧰 Kho dụng cụ</p>
@@ -237,6 +248,7 @@ setTimeout(function () {
   </div>
 </div>
 <script src="./tradeMath.js"></script>
+<script src="./prayerMath.js"></script>
 <script src="./main.js"></script>
 </body>
 </html>

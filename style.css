@@ -384,6 +384,36 @@ button.ghost { background: transparent; border: 1px solid #6b543a !important; co
   color: rgba(255,255,255,.55); background: rgba(0,0,0,.35); border-radius: 10px;
   padding: 5px 10px; text-shadow: 0 1px 3px rgba(0,0,0,.9);
 }
+/* Bảng chọn lời khấn (dâng hương) */
+.prayer-inner { max-width: 520px; }
+#prayer-list { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 14px; }
+.prayer-btn {
+  text-align: left; font-size: 14px; line-height: 1.45; padding: 10px 14px;
+  border-radius: 12px; border: 1px solid rgba(255,255,255,.18); cursor: pointer;
+  background: rgba(255,255,255,.07); color: #f4f1ea;
+}
+.prayer-btn:active { transform: scale(.98); }
+.prayer-btn.rare {
+  background: rgba(178,30,30,.28); border-color: rgba(255,90,80,.65); color: #ffd9d4;
+  font-weight: 700;
+}
+.prayer-rare-tag { display: inline-block; font-size: 10px; letter-spacing: .08em; margin-bottom: 3px; color: #ff9d94; }
+/* Quick Navigator (chỉ thiết bị cảm ứng — body.touch do main.js gắn) */
+#nav-bar {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+  z-index: 35; display: none; gap: 4px; padding: 6px; max-width: 96vw; overflow-x: auto;
+  background: rgba(16,13,10,.82); border: 1px solid rgba(255,255,255,.14); border-radius: 16px;
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+body.touch #nav-bar { display: flex; }
+body.touch #joystick { display: none !important; }
+.nav-btn {
+  flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 1px;
+  min-width: 52px; padding: 6px 4px 5px; border: none; border-radius: 11px; cursor: pointer;
+  background: transparent; color: #f4f1ea; font-size: 10px; line-height: 1.25;
+}
+.nav-btn .nav-ico { font-size: 19px; line-height: 1.1; }
+.nav-btn:active { background: rgba(242,179,61,.25); transform: scale(.95); }
 .chat-col { display: flex; flex-direction: column; max-width: 86%; }
 .chat-row.mine .chat-col { align-items: flex-end; }
 .chat-row.other .chat-col { align-items: flex-start; }

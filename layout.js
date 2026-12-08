@@ -164,7 +164,12 @@ const FLOOR_ZONES = [
   { x: 16.9, z: 1.0 }, { x: 0, z: 16.0 },
 ];
 
+// Bảng điểm đến Quick Navigator (backlog Mục 4): bản gốc ở prayerMath.js
+// (module dùng chung server + client), layout chỉ re-export để mọi phía
+// (server, client qua bản sao client/prayerMath.js, test) khớp một nguồn.
+const { NAV_ZONES } = require('./prayerMath');
+
 module.exports = {
   HALL, CLOSET, MAY, INCENSE, WELFARE, STOOLS, WINDOW_SPOTS, PLANT_SPOTS, TABLE_SPOTS, DINING_SPOTS,
-  CHAIR_SPOTS, STOOL_SPOTS, FLOOR_ZONES, floorYAt: groundHeight,
+  CHAIR_SPOTS, STOOL_SPOTS, FLOOR_ZONES, NAV_ZONES, floorYAt: groundHeight,
 };

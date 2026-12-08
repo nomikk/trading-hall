@@ -1835,6 +1835,7 @@ async function connect() {
     });
     room.onMessage('incense:denied', onIncenseDenied);
     room.onMessage('incense:event', onIncenseEvent);
+    room.onMessage('incense:panelData', onPrayerPanelData);
     room.onMessage('welfare:data', renderWelfare);
     room.onMessage('welfare:notify', () => {
       showToast('🤝 Trợ cấp xã hội: số dư dưới $10 — đã cấp lại $500');
@@ -1922,6 +1923,62 @@ function nearestSeat() {
   let best = null, bd = 1.9;
   for (const s of SEATS) { const d = Math.hypot(s.x - state.pos.x, s.z - state.pos.z); if (d < bd) { bd = d; best = s; } }
   return best;
+}
+
+/* ============ Quick Navigator — CHỈ thiết bị cảm ứng (backlog Mục 4) ============
+   Nhận diện touch -> gắn class 'touch' lên body: CSS hiện thanh điều
+   hướng theo khu ở cạnh dưới và ẨN joystick hẳn (body.touch #joystick).
+   Desktop KHÔNG có class này -> giữ nguyên WASD + joystick như cũ.
+   Bấm 1 khu: đóng mọi lớp đang mở (luật một-overlay), đặt nhân vật tại
+   điểm đứng định sẵn của khu (bảng NAV_ZONES dùng chung với server qua
+   PrayerMath), quay mặt + camera về điểm nhìn của khu, gửi 'move' NGAY
+   để server cập nhật vị trí trước (cùng kênh, đúng thứ tự) rồi mới mở
+   thẳng chức năng của khu. Zone 'seat' ngồi luôn xuống ghế seatId. */
+const IS_TOUCH = window.PrayerMath ? window.PrayerMath.isTouchDevice(window, navigator) : ('ontouchstart' in window);
+if (IS_TOUCH) document.body.classList.add('touch');
+const navBar = document.getElementById('nav-bar');
+if (window.PrayerMath && navBar) {
+  for (const zone of window.PrayerMath.NAV_ZONES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'nav-btn';
+    const ico = document.createElement('span');
+    ico.className = 'nav-ico';
+    ico.textContent = zone.icon;
+    const lab = document.createElement('span');
+    lab.textContent = zone.label;
+    b.append(ico, lab);
+    b.addEventListener('click', () => navGo(zone));
+    navBar.appendChild(b);
+  }
+}
+function navGo(zone) {
+  if (!me || !room || cutscene) return;
+  closeLayers('__none__'); // luật một-overlay: đóng hết lớp đang mở
+  const seat = zone.action === 'seat' ? SEAT_BY_ID[zone.seatId] : null;
+  state.sitting = seat || null;
+  state.pos.set(zone.x, state.pos.y, zone.z);
+  state.vy = 0;
+  const yaw = Math.atan2(-(zone.lookX - zone.x), -(zone.lookZ - zone.z));
+  state.yaw = yaw;
+  state.camYaw = yaw;
+  state.camPitch = 0.10;
+  // Gửi move ngay: server xử lý theo thứ tự trên cùng kết nối nên vị trí
+  // mới kịp cập nhật trước khi các lệnh mở chức năng (npc:open /
+  // welfare:get / incense:panel) kiểm khoảng cách.
+  room.send('move', {
+    x: zone.x, y: groundHeight(zone.x, zone.z), z: zone.z, rotY: yaw,
+    anim: seat ? 'sit' : 'idle', sitId: seat ? seat.id : '',
+  });
+  lastSend = performance.now();
+  if (zone.action === 'may') {
+    if (!mayBusyOther) room.send('npc:open', {});
+    else showToast('Mây đang bận tiếp khách khác');
+  } else if (zone.action === 'welfare') openWelfare();
+  else if (zone.action === 'incense') openPrayerPanel();
+  else if (zone.action === 'shelf') openShelf();
+  else if (zone.action === 'closet') openCloset();
+  // 'screen' (đứng ngắm chart) và 'seat' (đã ngồi): không mở overlay.
 }
 
 /* ============ Tương tác phím E thống nhất ============ */
@@ -2231,6 +2288,7 @@ function closeLayers(except) {
   if (except !== 'feedback' && feedbackOpen) closeFeedback();
   if (except !== 'chat' && chatOpen) setChatOpen(false);
   if (except !== 'npc' && npcPanelOpen) closeNpcPanel();
+  if (except !== 'prayer' && prayerOpen) closePrayerPanel();
   if (except !== 'pro' && proOpen) setProOpen(false);
   if (activeLayer && activeLayer !== except) activeLayer = null;
   refreshLayerChrome();
@@ -2784,16 +2842,132 @@ function myPnl() {
 }
 const INCENSE_CUT_MS = 5750; // 4.6s x 1.25 — cả vái lẫn lạy cùng khung giờ này
 const INCENSE_CD_MS = 15000; // khớp INCENSE_COOLDOWN_MS mặc định phía server
-let cutscene = null;   // { start, anim } — đang trong cutscene dâng hương
+const PM = window.PrayerMath; // lời khấn + toán camera + navigator (dùng chung server)
+let cutscene = null;   // { start, anim, frame } — đang trong cutscene dâng hương
 let cinePos = null;    // vị trí camera điện ảnh (nội suy mềm)
 let camBlend = null;   // { from, t } — lướt camera về góc thường sau cutscene
 let incenseCdUntil = 0; // mốc performance.now() hết cooldown của CHÍNH MÌNH
-function startIncense() {
+
+/* ---- Bảng chọn lời khấn (backlog Mục 1): E ở lư -> xin server cấp bảng
+   (server quyết ô hiếm theo PnL); chọn 1 câu mới bắt đầu nghi lễ. Đóng
+   bảng không chọn -> không tốn cooldown (cooldown chỉ chạy khi offer
+   được server nhận). ---- */
+const prayerOverlay = document.getElementById('prayer-overlay');
+const prayerList = document.getElementById('prayer-list');
+let prayerOpen = false;
+function openPrayerPanel() {
+  if (cutscene || !room) return;
+  if (performance.now() < incenseCdUntil) {
+    showToast(`Mới dâng hương xong, đợi thêm ${Math.max(1, Math.ceil((incenseCdUntil - performance.now()) / 1000))}s`);
+    return;
+  }
+  openLayer('prayer');
+  prayerOpen = true;
+  prayerList.innerHTML = '<p class="wf-empty">Đang xin bảng khấn…</p>';
+  prayerOverlay.style.display = 'flex';
+  room.send('incense:panel', {});
+}
+function closePrayerPanel() {
+  prayerOpen = false;
+  prayerOverlay.style.display = 'none';
+  layerClosed('prayer');
+}
+document.getElementById('prayer-close').addEventListener('click', closePrayerPanel);
+prayerOverlay.addEventListener('click', (e) => { if (e.target === prayerOverlay) closePrayerPanel(); });
+function onPrayerPanelData(msg) {
+  if (!prayerOpen || !msg) return;
+  if (msg.error === 'far') { closePrayerPanel(); showToast('Lại gần lư hương hơn mới dâng hương được'); return; }
+  if (msg.error === 'cooldown') {
+    incenseCdUntil = performance.now() + (msg.remainMs || 0);
+    closePrayerPanel();
+    showToast(`Mới dâng hương xong, đợi thêm ${Math.max(1, Math.ceil((msg.remainMs || 0) / 1000))}s`);
+    return;
+  }
+  prayerList.innerHTML = '';
+  const addBtn = (text, rare) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'prayer-btn' + (rare ? ' rare' : '');
+    if (rare) {
+      const tag = document.createElement('span');
+      tag.className = 'prayer-rare-tag';
+      tag.textContent = '★ HIẾM — CHÁY TÀI KHOẢN';
+      b.appendChild(tag);
+      b.appendChild(document.createElement('br'));
+    }
+    b.appendChild(document.createTextNode(text));
+    b.addEventListener('click', () => { closePrayerPanel(); startIncense({ text, rare: !!rare }); });
+    prayerList.appendChild(b);
+  };
+  for (const t of msg.common || []) addBtn(t, false);
+  if (msg.rare) addBtn(msg.rare, true);
+}
+
+/* ---- Bong bóng lời khấn trên đầu người khấn (Mục 1): sprite canvas
+   gắn vào group của avatar (của mình hoặc remote), hiện suốt cutscene
+   + ~3s sau (tổng ~8.75s kể từ sự kiện). Thường = nền xám, hiếm = đỏ. ---- */
+const speechBubbles = new Map(); // khóa sessionId|'me' -> { sprite, group, until }
+function makeBubbleSprite(text, rare) {
+  const c = document.createElement('canvas');
+  c.width = 640; c.height = 256;
+  const g = c.getContext('2d');
+  g.font = "600 34px 'Avenir Next','Trebuchet MS',system-ui,sans-serif";
+  // Ngắt dòng theo bề rộng ~560px, tối đa 3 dòng.
+  const words = String(text).split(' ');
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const t = line ? line + ' ' + w : w;
+    if (g.measureText(t).width > 540 && line) { lines.push(line); line = w; } else line = t;
+  }
+  if (line) lines.push(line);
+  const shown = lines.slice(0, 3);
+  const h = 44 + shown.length * 44;
+  g.fillStyle = rare ? 'rgba(168,26,26,0.93)' : 'rgba(38,38,44,0.90)';
+  g.beginPath(); g.roundRect(70, 108 - h / 2, 500, h, 22); g.fill();
+  g.fillStyle = '#ffffff';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  shown.forEach((ln, i) => g.fillText(ln, 320, 108 - h / 2 + 22 + i * 44 + 2));
+  const tex = new THREE.CanvasTexture(c);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
+  sp.scale.set(3.4, 1.36, 1);
+  sp.position.y = 3.3;
+  return sp;
+}
+function showSpeechBubble(key, text, rare) {
+  let group = null;
+  if (key === 'me' || (room && key === room.sessionId)) group = me && me.av.group;
+  else { const r = remotes.get(key); group = r && r.av.group; }
+  if (!group) return;
+  hideSpeechBubble(key);
+  const sprite = makeBubbleSprite(text, rare);
+  group.add(sprite);
+  speechBubbles.set(key, { sprite, group, until: performance.now() + INCENSE_CUT_MS + 3000 });
+}
+function hideSpeechBubble(key) {
+  const b = speechBubbles.get(key);
+  if (!b) return;
+  speechBubbles.delete(key);
+  if (b.sprite.parent) b.sprite.parent.remove(b.sprite);
+  if (b.sprite.material && b.sprite.material.map) b.sprite.material.map.dispose();
+  if (b.sprite.material) b.sprite.material.dispose();
+}
+function tickSpeechBubbles(now) {
+  for (const [key, b] of speechBubbles) {
+    if (now > b.until || !b.sprite.parent) hideSpeechBubble(key);
+  }
+}
+
+function startIncense(prayer) {
   if (cutscene || !room) return;
   if (performance.now() < incenseCdUntil) return; // đang cooldown: im lặng bỏ qua
   const anim = Math.random() < pLay(myPnl()) ? 'lay' : 'vai';
-  room.send('incense:offer', { anim });
-  cutscene = { start: performance.now(), anim };
+  room.send('incense:offer', { anim, prayer: prayer || null });
+  // Khung camera fit-to-frame (Mục 2): trung điểm người<->lư + khoảng
+  // cách theo FOV, tính tại vị trí đứng hiện tại.
+  const frame = PM ? PM.incenseCamFrame(state.pos.x, state.pos.z, INCENSE_POS.x, INCENSE_POS.z, camera.fov)
+    : null;
+  cutscene = { start: performance.now(), anim, frame };
   incenseCdUntil = performance.now() + INCENSE_CD_MS; // lạc quan; server denied sẽ đồng bộ lại
   if (anim === 'lay') { bows.delete('me'); lays.set('me', performance.now()); }
   else { lays.delete('me'); bows.set('me', performance.now()); }
@@ -2824,6 +2998,7 @@ function onIncenseDenied(msg) {
   if (msg.reason === 'cooldown') incenseCdUntil = performance.now() + (msg.remainMs || 0);
   else if (msg.reason === 'far') incenseCdUntil = 0;
   if (msg.reason === 'far') showToast('Lại gần lư hương hơn mới dâng hương được');
+  else if (msg.reason === 'prayer') showToast('Lời khấn không hợp lệ — mở lại bảng chọn khấn nhé');
   else showToast(`Mới dâng hương xong, đợi thêm ${Math.max(1, Math.ceil((msg.remainMs || 0) / 1000))}s`);
 }
 function onIncenseEvent(msg) {
@@ -2834,6 +3009,9 @@ function onIncenseEvent(msg) {
     if (msg.anim === 'lay') { bows.delete(msg.sessionId); lays.set(msg.sessionId, performance.now()); }
     else { lays.delete(msg.sessionId); bows.set(msg.sessionId, performance.now()); }
   }
+  // Bong bóng lời khấn trên đầu người dâng — hiện cho MỌI người (kể cả
+  // chính người dâng) suốt cutscene + ~3s sau.
+  if (msg.prayer && msg.prayer.text) showSpeechBubble(msg.sessionId, msg.prayer.text, !!msg.prayer.rare);
   setTimeout(() => {
     if (incenseNewStick) incenseNewStick.visible = true;
     smokeState.burst = 1;
@@ -3038,6 +3216,7 @@ function loop(now) {
     input.interact = false;
     if (me && !cutscene) {
       if (npcPanelOpen) closeNpcPanel();
+      else if (prayerOpen) closePrayerPanel();
       else if (welfareOpen) closeWelfare();
       else if (shelfOpen) closeShelf();
       else if (closetOpen) closeCloset();
@@ -3049,7 +3228,7 @@ function loop(now) {
             // còn khe thì mở phiên song song bình thường.
             if (!mayBusyOther && room) room.send('npc:open', {});
           } else if (it.type === 'incense') {
-            startIncense();
+            openPrayerPanel();
           } else if (it.type === 'welfare') {
             openWelfare();
           } else if (it.type === 'stand') {
@@ -3081,7 +3260,7 @@ function loop(now) {
   // Khóa di chuyển + nhảy khi: cutscene dâng hương đang chạy, hoặc overlay
   // kệ sách / kho dụng cụ / trợ cấp đang mở — lúc đó WASD + joystick chỉ
   // phục vụ giao diện overlay, TUYỆT ĐỐI không đẩy nhân vật đi.
-  if (cutscene || shelfOpen || closetOpen || welfareOpen) { ix = 0; iz = 0; input.jump = false; }
+  if (cutscene || shelfOpen || closetOpen || welfareOpen || prayerOpen) { ix = 0; iz = 0; input.jump = false; }
   // Joystick điều hướng quạt sách: gạt ngang quá ngưỡng 0.55 thì bước
   // chọn 1 cuốn, chống dội 260ms mỗi bước (giữ gạt = bước tiếp theo nhịp).
   if (shelfOpen && !readerOpen && Math.abs(joyVec.x) > 0.55 && now - lastJoyStep > 260) {
@@ -3162,7 +3341,7 @@ function loop(now) {
   } else if (npcPanelOpen) {
     sitBtn.style.display = 'block';
     sitBtn.textContent = '✖ E · Đóng chat';
-  } else if (shelfOpen || closetOpen || welfareOpen) {
+  } else if (shelfOpen || closetOpen || welfareOpen || prayerOpen) {
     sitBtn.style.display = 'block';
     sitBtn.textContent = '✖ E · Đóng';
   } else if (cutscene) {
@@ -3218,12 +3397,16 @@ function loop(now) {
   );
   if (cutscene && cinePos) {
     // Cutscene dâng hương (5.75s — nhịp đã chậm 20%): camera lướt tới
-    // khung hình lư hương + người dâng, hết giờ thì tự trả điều khiển.
+    // khung fit-to-frame (trung điểm người<->lư, tính ở startIncense qua
+    // PrayerMath.incenseCamFrame), hết giờ thì tự trả điều khiển.
     if (now - cutscene.start >= INCENSE_CUT_MS) endCutscene();
-    const target = new THREE.Vector3(INCENSE_POS.x + 2.9, 2.05, INCENSE_POS.z - 3.9);
+    const fr = cutscene.frame;
+    const target = fr ? new THREE.Vector3(fr.camX, fr.camY, fr.camZ)
+      : new THREE.Vector3(INCENSE_POS.x + 2.9, 2.05, INCENSE_POS.z - 3.9);
     cinePos.lerp(target, 1 - Math.exp(-3.2 * dt));
     camera.position.copy(cinePos);
-    camera.lookAt(INCENSE_POS.x, 1.1, INCENSE_POS.z);
+    if (fr) camera.lookAt(fr.lookX, fr.lookY, fr.lookZ);
+    else camera.lookAt(INCENSE_POS.x, 1.1, INCENSE_POS.z);
   } else if (camBlend) {
     // Lướt mềm từ khung hình điện ảnh về góc camera thường (0.45s).
     camBlend.t += dt / 0.45;
@@ -3238,6 +3421,7 @@ function loop(now) {
 
   // Remote + NPC nội suy
   syncRemotes(); syncNpcs();
+  tickSpeechBubbles(now);
   const k = 1 - Math.exp(-10 * dt);
   for (const [sid, r] of remotes) {
     const sitOff = r.anim === 'sit' ? ((SEAT_BY_ID[r.sitId] || {}).sitY ?? 0.42) : 0;
