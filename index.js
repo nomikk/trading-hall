@@ -98,10 +98,16 @@ function requireAdmin(req, res) {
 }
 
 // Muse đọc các phong bì đang chờ trả lời (kèm ngữ cảnh sống đã đóng gói).
+// brain=true CHỈ ở chế độ claude; brainMode luôn cho biết não đang chạy là
+// 'mwapi' | 'claude' | 'scripted' để chẩn đoán (kể cả khi chưa có phòng nào).
 app.get('/npc/inbox', (req, res) => {
   if (!requireAdmin(req, res)) return;
   const may = npcBridge.get();
-  res.json({ brain: !!(may && may.brainEnabled), envelopes: may ? may.brainList() : [] });
+  res.json({
+    brain: !!(may && may.brainEnabled),
+    brainMode: may && may.brainMode ? may.brainMode : npcMay.BRAIN_MODE,
+    envelopes: may ? may.brainList() : [],
+  });
 });
 
 // Muse trả lời một lượt: text được đưa vào phiên như tin của Mây. Phiên đã

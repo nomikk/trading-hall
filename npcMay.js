@@ -28,6 +28,14 @@
 //   vẫn mở, phong bì vẫn nằm trong inbox.
 // - Thiếu env NPC_BRAIN=claude -> mặc định chế độ kịch bản như cũ, an toàn.
 //
+// CHẾ ĐỘ NÃO MWAPI (NPC_BRAIN=mwapi, Diego duyệt 08/12/2026 "thay não cho
+// Mây"): server gọi TRỰC TIẾP trạm MWAPI (Anthropic Messages API, xem
+// npcBrainMwapi.js) với system prompt chưng cất từ hồ sơ (npcProfile.js).
+// Mọi lượt — kể cả câu chào mở phiên — đi qua API; engine kịch bản chỉ còn
+// là đường degrade an toàn: API lỗi 3 lượt LIÊN TIẾP trong một phiên thì
+// phần còn lại của phiên đó do scripted trả lời. Thiếu MWAPI_KEY -> mode tự
+// rơi về scripted + log cảnh báo (không bao giờ chết vì thiếu env).
+//
 // Cơ chế phiên (kế hoạch mục 9 + 10):
 // - 1 NPC — 1 người trò chuyện; người khác mở phiên -> lỗi 'busy'.
 // - Admin được cắt ngang phiên của người khác.
@@ -40,6 +48,8 @@
 
 const fs = require('fs');
 const path = require('path');
+const npcProfile = require('./npcProfile');
+const { createMwapiBrain, configFromEnv: mwapiConfigFromEnv } = require('./npcBrainMwapi');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const FILE = path.join(DATA_DIR, 'npc-may-memory.json');
@@ -58,10 +68,31 @@ const MAX_TURNS = 30;
 const NONSENSE_LIMIT = 5;
 const COOLDOWN_MS = 5 * 60 * 1000;
 
-// Chế độ não: 'claude' = mọi lượt chuyển về Muse qua inbox; còn lại = kịch bản.
-const BRAIN_CLAUDE = process.env.NPC_BRAIN === 'claude';
+// Chế độ não: 'claude' = mọi lượt chuyển về Muse qua inbox; 'mwapi' = gọi
+// API trực tiếp phía server; còn lại (hoặc mwapi thiếu key) = kịch bản.
+const BRAIN_NAME = String(process.env.NPC_BRAIN || '').trim().toLowerCase();
+const BRAIN_CLAUDE = BRAIN_NAME === 'claude';
+const MWAPI_CONFIG = mwapiConfigFromEnv();
+const BRAIN_MWAPI = BRAIN_NAME === 'mwapi' && !!MWAPI_CONFIG.apiKey;
+const BRAIN_MODE = BRAIN_MWAPI ? 'mwapi' : BRAIN_CLAUDE ? 'claude' : 'scripted';
+if (BRAIN_NAME === 'mwapi' && !MWAPI_CONFIG.apiKey) {
+  console.warn('[npc-may] NPC_BRAIN=mwapi nhưng THIẾU MWAPI_KEY — Mây rơi về não kịch bản (scripted).');
+}
+let mwapiBrain = null;
+if (BRAIN_MWAPI) {
+  mwapiBrain = createMwapiBrain(MWAPI_CONFIG);
+  console.log(`[npc-may] Não MWAPI bật: model=${MWAPI_CONFIG.model}, base=${MWAPI_CONFIG.baseUrl}`);
+}
 const BRAIN_HOLD_MS = 4 * 60 * 1000; // phong bì chờ quá lâu -> câu giữ nhịp
 const BRAIN_HOLD_TEXT = 'Em đang bận tay một chút, anh đợi em lát. Em quay lại ngay.';
+// Câu dự phòng cơ học khi não MWAPI lỗi/timeout: ngắn, trong vai, phiên
+// không chết. 2 biến thể xoay theo lượt cho đỡ máy móc.
+const MWAPI_FALLBACKS = [
+  'Em đang bận tay một chút, anh đợi em lát.',
+  'Em pha dở tay ly này, anh đợi em một chút.',
+];
+// Tin user tổng hợp cho lượt mở phiên ở chế độ MWAPI (không lưu vào history).
+const MWAPI_OPEN_MSG = '[Khách vừa tới quầy và mở phiên trò chuyện. Hãy chào khách trong vai Mây. Nếu phần ngữ cảnh cho biết khách quen (đã ghé nhiều lần, có món quen) thì chào như khách quen và nhắc món cũ; nếu khách mới thì chào và giới thiệu quầy ngắn gọn.]';
 
 /* ================= Trí nhớ khách (theo username) ================= */
 let memory = {};
@@ -473,6 +504,87 @@ function createMay(hooks) {
     }, 500 + Math.random() * 600);
   }
 
+  // Một lượt trả lời bằng engine kịch bản — tách thành hàm riêng để nhánh
+  // degrade của não MWAPI dùng chung đúng một đường với chế độ scripted.
+  function scriptedSay(s, text, f) {
+    const mem = memOf(s.username);
+    const live = typeof hooks.live === 'function' ? hooks.live() : null;
+    const r = reply({ text, f, name: s.name, mem, turns: s.turns, live });
+    if (r.items && r.items.length) {
+      const last = r.items[r.items.length - 1];
+      mem.lastItem = last.name;
+      mem.lastTaste = last.taste || '';
+      mem.lastVisit = new Date().toISOString();
+      saveMemory();
+    }
+    deliver(s, { text: r.text, serve: !!r.serve });
+    if (r.end) {
+      const ref = s;
+      setTimeout(() => { if (session === ref) endSession('bye'); }, 1300);
+    }
+  }
+
+  // Chuyển lịch sử phiên -> messages cho Anthropic Messages API: tối đa 10
+  // tin gần nhất (tin mới của khách đã nằm cuối history), bỏ tin assistant ở
+  // đầu, gộp các tin cùng vai liên tiếp — API yêu cầu bắt đầu bằng user và
+  // các vai xen kẽ.
+  function toApiMessages(s) {
+    const raw = s.history.slice(-10).map((h) => ({
+      role: h.from === 'player' ? 'user' : 'assistant',
+      content: h.text,
+    }));
+    const out = [];
+    for (const m of raw) {
+      if (!out.length && m.role === 'assistant') continue;
+      const last = out[out.length - 1];
+      if (last && last.role === m.role) last.content += '\n' + m.content;
+      else out.push({ role: m.role, content: m.content });
+    }
+    return out;
+  }
+
+  // Một lượt não MWAPI (bất đồng bộ): đóng gói system prompt (hồ sơ chưng
+  // cất + ngữ cảnh sống) và lịch sử, gọi API, đưa text về phiên đúng đường
+  // như brainReply. Trong lúc chờ, tick() cho idle đứng yên. Lỗi/timeout/
+  // trả rỗng -> câu dự phòng cơ học trong vai + tăng fail streak; đủ 3 lần
+  // liên tiếp -> phiên này degrade về scripted tới khi đóng (say() rẽ nhánh).
+  function mwapiTurn(s, kind) {
+    s.apiPending = true;
+    s.apiSince = Date.now();
+    const system = npcProfile.buildSystemPrompt({
+      name: s.name,
+      username: s.username,
+      memory: memorySnapshot(s.username),
+      live: typeof hooks.live === 'function' ? hooks.live() : null,
+    });
+    const messages = kind === 'open'
+      ? [{ role: 'user', content: MWAPI_OPEN_MSG }]
+      : toApiMessages(s);
+    mwapiBrain.ask({ system, messages }).then((text) => {
+      if (session !== s) return; // phiên đã đóng/thay trong lúc chờ
+      s.apiPending = false;
+      s.apiFailStreak = 0;
+      s.lastActiveAt = Date.now(); // từ đây là lượt của khách
+      s.reminded = false;
+      pushHistory(s, 'may', text);
+      try { hooks.send(s.sessionId, 'npc:reply', { text }); } catch { /* client đã rời */ }
+    }).catch((err) => {
+      if (session !== s) return;
+      s.apiPending = false;
+      s.apiFailStreak += 1;
+      console.warn(`[npc-may] MWAPI lỗi (lượt lỗi thứ ${s.apiFailStreak} trong phiên của ${s.username}):`, err && err.message);
+      if (s.apiFailStreak >= 3 && !s.apiDegraded) {
+        s.apiDegraded = true;
+        console.warn(`[npc-may] MWAPI lỗi 3 lượt liên tiếp — phiên của ${s.username} degrade về não kịch bản tới khi đóng phiên.`);
+      }
+      s.lastActiveAt = Date.now();
+      s.reminded = false;
+      const text = MWAPI_FALLBACKS[Math.abs(s.turns) % MWAPI_FALLBACKS.length];
+      pushHistory(s, 'may', text);
+      try { hooks.send(s.sessionId, 'npc:reply', { text }); } catch { /* client đã rời */ }
+    });
+  }
+
   function open({ sessionId, username, displayName, role }) {
     const now = Date.now();
     if (cooldowns.get(username) > now) {
@@ -507,8 +619,15 @@ function createMay(hooks) {
       turns: 0, startedAt: now, lastActiveAt: now, awayUntil: 0,
       nonsenseStreak: 0, lastFolded: '', reminded: false, jokedSpam: false, pending: false,
       history: [], pendingEnvelopes: 0, brainSince: 0, brainHoldSent: false,
+      apiPending: false, apiSince: 0, apiFailStreak: 0, apiDegraded: false,
     };
-    if (BRAIN_CLAUDE) {
+    if (BRAIN_MWAPI) {
+      // Chế độ não MWAPI: câu chào mở phiên do API soạn (kèm trí nhớ khách
+      // trong system prompt) — client mở bảng trống, câu chào tới ngay sau
+      // qua 'npc:reply' như các lượt khác.
+      hooks.send(sessionId, 'npc:opened', { resumed: false, greeting: '', history: [], brain: true });
+      mwapiTurn(session, 'open');
+    } else if (BRAIN_CLAUDE) {
       // Chế độ não Muse: cả câu chào mở phiên cũng là một lượt của Muse.
       // Đóng gói phong bì 'open' (kèm trí nhớ khách + dữ kiện sống) — client
       // mở bảng trống, câu chào tới sau qua POST /npc/reply như tin của Mây.
@@ -537,7 +656,7 @@ function createMay(hooks) {
     }
     const s = session;
     const text = String(rawText || '').trim().slice(0, 300);
-    if (!text || s.pending) return;
+    if (!text || s.pending || s.apiPending) return;
     s.awayUntil = 0;
     s.lastActiveAt = Date.now();
     s.reminded = false;
@@ -574,6 +693,23 @@ function createMay(hooks) {
     s.nonsenseStreak = 0;
     s.lastFolded = f;
 
+    if (BRAIN_MWAPI && !s.apiDegraded) {
+      // Chế độ não MWAPI: câu trả lời do API soạn, nhưng GHI NHỚ món quen
+      // vẫn chạy bằng matcher xác định của engine kịch bản (giống hệt
+      // scripted): khách gọi món rõ ràng -> cập nhật món quen + khẩu vị.
+      const found = findItems(f);
+      if (found.length) {
+        const mem = memOf(s.username);
+        const last = found[found.length - 1];
+        mem.lastItem = last.name;
+        mem.lastTaste = last.taste || '';
+        mem.lastVisit = new Date().toISOString();
+        saveMemory();
+      }
+      mwapiTurn(s, 'say');
+      return;
+    }
+
     if (BRAIN_CLAUDE) {
       // Chế độ não Muse: MỌI nội dung trò chuyện chuyển về Muse — server
       // không tự trả lời. Đóng gói phong bì kèm ngữ cảnh sống (trí nhớ khách,
@@ -604,21 +740,9 @@ function createMay(hooks) {
       return;
     }
 
-    const mem = memOf(s.username);
-    const live = typeof hooks.live === 'function' ? hooks.live() : null;
-    const r = reply({ text, f, name: s.name, mem, turns: s.turns, live });
-    if (r.items && r.items.length) {
-      const last = r.items[r.items.length - 1];
-      mem.lastItem = last.name;
-      mem.lastTaste = last.taste || '';
-      mem.lastVisit = new Date().toISOString();
-      saveMemory();
-    }
-    deliver(s, { text: r.text, serve: !!r.serve });
-    if (r.end) {
-      const ref = s;
-      setTimeout(() => { if (session === ref) endSession('bye'); }, 1300);
-    }
+    // Chế độ kịch bản (mặc định) — hoặc phiên MWAPI đã degrade sau 3 lượt
+    // API lỗi liên tiếp: engine kịch bản trả lời như cũ.
+    scriptedSay(s, text, f);
   }
 
   function away(sessionId) {
@@ -646,6 +770,13 @@ function createMay(hooks) {
     if (now - s.startedAt > SESSION_MAX_MS) {
       try { hooks.send(s.sessionId, 'npc:reply', { text: 'Mình nói chuyện khá lâu rồi, em phải quay lại việc ở quầy. Khi khác anh ghé tiếp.', kind: 'system' }); } catch { /* bỏ qua */ }
       endSession('cap');
+      return;
+    }
+    if (BRAIN_MWAPI && s.apiPending) {
+      // Đang chờ API trả lời (timeout 20s ở tầng gọi): đồng hồ idle đứng yên
+      // như chế độ chờ Muse. Quá 60s mà promise chưa settle (bất thường)
+      // thì tự nhả cờ để phiên không treo vĩnh viễn.
+      if (now - s.apiSince > 60 * 1000) s.apiPending = false;
       return;
     }
     if (BRAIN_CLAUDE && s.pendingEnvelopes > 0) {
@@ -698,8 +829,8 @@ function createMay(hooks) {
 
   return {
     open, say, away, end, onLeave, tick, status, POS: MAY_POS,
-    brainEnabled: BRAIN_CLAUDE, brainList, brainReply,
+    brainEnabled: BRAIN_CLAUDE, brainMode: BRAIN_MODE, brainList, brainReply,
   };
 }
 
-module.exports = { createMay, reply, greeting, isNonsense, fold, MAY_POS, addMemoryNote, memorySnapshot, BRAIN_CLAUDE };
+module.exports = { createMay, reply, greeting, isNonsense, fold, MAY_POS, addMemoryNote, memorySnapshot, BRAIN_CLAUDE, BRAIN_MWAPI, BRAIN_MODE };

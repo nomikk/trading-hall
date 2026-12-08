@@ -19,6 +19,7 @@
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
+const http = require('http');
 const path = require('path');
 const { Client } = require('colyseus.js');
 const { pnlOf } = require('../server/hallRoom');
@@ -534,6 +535,246 @@ async function main() {
       }
     } finally {
       server3.kill('SIGTERM');
+    }
+
+    // --- Server 4: NPC_BRAIN=mwapi -> Mây gọi API TRỰC TIẾP phía server ---
+    // MWAPI_BASE_URL trỏ vào MOCK Anthropic Messages API chạy ngay trong
+    // tiến trình test (KHÔNG dùng key thật): mock ghi lại mọi request để
+    // khẳng định system prompt/ngữ cảnh/history, và có công tắc ép lỗi 500
+    // để kiểm chứng câu dự phòng + degrade về scripted sau 3 lượt lỗi.
+    const MOCK_PORT = 2581;
+    const mockState = { requests: [], fail: false };
+    const mockServer = http.createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/v1/messages') {
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch { /* body hỏng -> cứ ghi lại */ }
+          mockState.requests.push({
+            body,
+            auth: req.headers['authorization'] || '',
+            anthropicVersion: req.headers['anthropic-version'] || '',
+          });
+          if (mockState.fail) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'mock ép lỗi 500' } }));
+            return;
+          }
+          const lastUser = [...(body.messages || [])].reverse().find((m) => m.role === 'user');
+          const isOpen = !!lastUser && /chào khách/.test(String(lastUser.content || ''));
+          const text = isOpen ? 'MOCK-GREETING: Chào anh, em là Mây.' : 'MOCK-REPLY: Em nghe rồi.';
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            id: 'msg_mock', type: 'message', role: 'assistant', model: body.model || 'mock',
+            content: [{ type: 'text', text }],
+            stop_reason: 'end_turn',
+            usage: { input_tokens: 4200, output_tokens: 10 },
+          }));
+        });
+      } else {
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end('{}');
+      }
+    });
+    await new Promise((r) => mockServer.listen(MOCK_PORT, r));
+
+    const PORT4 = 2580;
+    const BASE4 = `http://localhost:${PORT4}`;
+    const server4 = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+      env: {
+        ...process.env, PORT: String(PORT4), NPC_BRAIN: 'mwapi',
+        MWAPI_KEY: 'mock-key-123', MWAPI_BASE_URL: `http://localhost:${MOCK_PORT}`,
+        MWAPI_MODEL: 'mock-model-1',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server4.stderr.on('data', (d) => process.stderr.write('[server4-err] ' + d));
+    try {
+      const start4 = Date.now();
+      for (;;) {
+        try { const r = await fetch(`${BASE4}/health`); if (r.ok) break; } catch {}
+        if (Date.now() - start4 > 15000) throw new Error('Server 4 không lên sau 15s');
+        await sleep(300);
+      }
+      const login4 = async (username, password) => {
+        const r = await fetch(`${BASE4}/login`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      };
+
+      const loginW = await login4('test1', 'test1');
+      const clientW = new Client(`ws://localhost:${PORT4}`);
+      const roomW = await clientW.joinOrCreate('hall', { token: loginW.body.token });
+      const mayW = { opened: null, replies: [] };
+      roomW.onMessage('npc:opened', (m) => { mayW.opened = m; });
+      roomW.onMessage('npc:reply', (m) => { mayW.replies.push(m); });
+      roomW.send('move', { x: -17.0, y: 0, z: 10.4, rotY: -1.2, anim: 'idle', sitId: '' });
+      await sleep(500);
+      roomW.send('npc:open', {});
+      const opened4 = await waitFor(() => mayW.opened, 8000, 'mở phiên mwapi mode').catch(() => null);
+      check('MWAPI: mở phiên -> opened ở chế độ brain (không có câu chào kịch bản)',
+        !!opened4 && opened4.brain === true && !opened4.greeting,
+        opened4 ? `brain=${opened4.brain}` : 'không mở được');
+
+      // (a) Câu chào do API soạn: client nhận đúng text mock trả
+      const greetW = await waitFor(() => mayW.replies.find((r) => r.text === 'MOCK-GREETING: Chào anh, em là Mây.'),
+        8000, 'client nhận câu chào từ MWAPI mock').catch(() => null);
+      check('MWAPI: mở phiên -> client nhận câu chào do API trả', !!greetW, greetW ? greetW.text : 'không nhận được');
+
+      // (a2) Mock nhận đúng request: model theo env, Bearer key, header
+      // anthropic-version, system prompt có hồ sơ (menu) + ngữ cảnh khách.
+      const req0 = mockState.requests[0];
+      check('MWAPI: request mở phiên tới mock đúng model/key/header + system có hồ sơ và ngữ cảnh khách',
+        !!req0 && req0.body.model === 'mock-model-1'
+          && req0.auth === 'Bearer mock-key-123'
+          && req0.anthropicVersion === '2023-06-01'
+          && typeof req0.body.system === 'string'
+          && req0.body.system.includes('bạc xỉu')
+          && req0.body.system.includes('test1')
+          && Array.isArray(req0.body.messages) && req0.body.messages.length === 1
+          && req0.body.messages[0].role === 'user',
+        req0 ? `model=${req0.body.model}, system=${(req0.body.system || '').length} ký tự` : 'mock chưa nhận request');
+
+      // Chẩn đoán não qua /npc/inbox (chỉ khi có mật khẩu admin)
+      if (ADMIN_PW) {
+        const loginAdmin4 = await login4('admin', ADMIN_PW);
+        const inbox4 = await fetch(`${BASE4}/npc/inbox`, { headers: { 'X-Auth-Token': loginAdmin4.body.token } });
+        const inbox4Body = await inbox4.json().catch(() => ({}));
+        check('MWAPI: /npc/inbox báo brain=false + brainMode=mwapi, envelopes rỗng',
+          inbox4.status === 200 && inbox4Body.brain === false && inbox4Body.brainMode === 'mwapi'
+            && Array.isArray(inbox4Body.envelopes) && inbox4Body.envelopes.length === 0,
+          `brain=${inbox4Body.brain}, brainMode=${inbox4Body.brainMode}`);
+      } else {
+        console.log('SKIP  MWAPI: ca brainMode qua /npc/inbox (thiếu env HALL_ADMIN_PASSWORD)');
+      }
+
+      // (b) Khách nói -> mock nhận history đúng (có câu chào ở vai assistant
+      // trong quá khứ của phiên — ở đây history rút gọn bắt đầu từ tin khách
+      // đầu, và lượt sau phải thấy cả hai phía) -> client nhận reply của mock.
+      roomW.send('npc:say', { text: 'Cho anh một latte đá' });
+      const repW1 = await waitFor(() => mayW.replies.find((r) => r.text === 'MOCK-REPLY: Em nghe rồi.'),
+        8000, 'client nhận trả lời MWAPI lượt 1').catch(() => null);
+      check('MWAPI: khách gọi latte -> client nhận đúng text API trả', !!repW1, repW1 ? repW1.text : 'không nhận được');
+      const req1 = mockState.requests[1];
+      check('MWAPI: request lượt 2 mang tin khách mới ở cuối (role user)',
+        !!req1 && Array.isArray(req1.body.messages)
+          && req1.body.messages[req1.body.messages.length - 1].role === 'user'
+          && /latte/i.test(req1.body.messages[req1.body.messages.length - 1].content || ''),
+        req1 ? `messages=${(req1.body.messages || []).length}` : 'mock chưa nhận request 2');
+
+      roomW.send('npc:say', { text: 'Sảnh hôm nay có đông không em' });
+      await waitFor(() => mayW.replies.filter((r) => r.text === 'MOCK-REPLY: Em nghe rồi.').length >= 2,
+        8000, 'client nhận trả lời MWAPI lượt 2').catch(() => null);
+      const req2 = mockState.requests[2];
+      const histOk = !!req2 && (req2.body.messages || []).some((m) => m.role === 'assistant' && /MOCK-REPLY/.test(m.content || ''))
+        && (req2.body.messages || []).some((m) => m.role === 'user' && /latte/i.test(m.content || ''));
+      check('MWAPI: request lượt 3 mang history có cả phía khách (latte) và phía Mây (MOCK-REPLY)',
+        histOk, req2 ? `messages=${(req2.body.messages || []).length}` : 'mock chưa nhận request 3');
+
+      // (c) Mock ép lỗi 500 -> client nhận câu dự phòng cơ học, phiên KHÔNG
+      // chết; mock khỏe lại -> nói tiếp được bằng API.
+      mockState.fail = true;
+      roomW.send('npc:say', { text: 'Em ơi còn đó không' });
+      const repFallback = await waitFor(() => mayW.replies.find((r) => /bận tay|pha dở tay/.test(r.text || '')),
+        8000, 'client nhận câu dự phòng khi API lỗi').catch(() => null);
+      check('MWAPI: API lỗi -> client nhận câu dự phòng trong vai, phiên vẫn sống',
+        !!repFallback, repFallback ? repFallback.text : 'không nhận được câu dự phòng');
+      mockState.fail = false;
+      roomW.send('npc:say', { text: 'Anh quay lại rồi đây' });
+      const repBack = await waitFor(() => mayW.replies.filter((r) => r.text === 'MOCK-REPLY: Em nghe rồi.').length >= 3,
+        8000, 'client nhận trả lời API sau khi mock khỏe lại').catch(() => null);
+      check('MWAPI: API khỏe lại -> phiên nói tiếp bằng API như thường', !!repBack);
+
+      // Degrade: 3 lượt lỗi LIÊN TIẾP -> lượt sau do scripted engine trả
+      // (mock không nhận thêm request nào cho lượt đó).
+      mockState.fail = true;
+      const fallbackCount = () => mayW.replies.filter((r) => /bận tay|pha dở tay/.test(r.text || '')).length;
+      const fbBefore = fallbackCount();
+      for (const [i, txt] of ['Câu thứ nhất đây em', 'Câu thứ hai khác nhé', 'Câu thứ ba nữa này'].entries()) {
+        roomW.send('npc:say', { text: txt });
+        await waitFor(() => fallbackCount() >= fbBefore + i + 1, 8000, `câu dự phòng thứ ${i + 1} khi degrade`).catch(() => null);
+      }
+      check('MWAPI: 3 lượt lỗi liên tiếp -> cả 3 đều có câu dự phòng', fallbackCount() >= fbBefore + 3,
+        `fallback=${fallbackCount() - fbBefore}`);
+      const reqCountBeforeDegraded = mockState.requests.length;
+      roomW.send('npc:say', { text: 'Cho anh bạc xỉu' });
+      const repDegraded = await waitFor(() => mayW.replies.find((r) => /Bạc xỉu/.test(r.text || '') && /có ngay|vẫn như cũ/.test(r.text || '')),
+        8000, 'lượt degrade do scripted trả').catch(() => null);
+      await sleep(1200);
+      check('MWAPI: sau 3 lượt lỗi, lượt kế do SCRIPTED trả (mock không nhận thêm request)',
+        !!repDegraded && mockState.requests.length === reqCountBeforeDegraded,
+        repDegraded ? repDegraded.text : 'không thấy câu scripted');
+
+      roomW.send('npc:end', {});
+      await sleep(300);
+      await roomW.leave();
+    } finally {
+      server4.kill('SIGTERM');
+      mockServer.close();
+    }
+
+    // --- Server 5: NPC_BRAIN=mwapi nhưng THIẾU MWAPI_KEY -> scripted ---
+    const PORT5 = 2582;
+    const BASE5 = `http://localhost:${PORT5}`;
+    const env5 = { ...process.env, PORT: String(PORT5), NPC_BRAIN: 'mwapi' };
+    delete env5.MWAPI_KEY;
+    delete env5.MWAPI_BASE_URL;
+    delete env5.MWAPI_MODEL;
+    const server5 = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+      env: env5,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server5.stderr.on('data', (d) => process.stderr.write('[server5-err] ' + d));
+    try {
+      const start5 = Date.now();
+      for (;;) {
+        try { const r = await fetch(`${BASE5}/health`); if (r.ok) break; } catch {}
+        if (Date.now() - start5 > 15000) throw new Error('Server 5 không lên sau 15s');
+        await sleep(300);
+      }
+      const login5 = async (username, password) => {
+        const r = await fetch(`${BASE5}/login`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      };
+      if (ADMIN_PW) {
+        const loginAdmin5 = await login5('admin', ADMIN_PW);
+        const inbox5 = await fetch(`${BASE5}/npc/inbox`, { headers: { 'X-Auth-Token': loginAdmin5.body.token } });
+        const inbox5Body = await inbox5.json().catch(() => ({}));
+        check('MWAPI thiếu key: /npc/inbox báo brainMode=scripted',
+          inbox5.status === 200 && inbox5Body.brainMode === 'scripted' && inbox5Body.brain === false,
+          `brainMode=${inbox5Body.brainMode}`);
+      }
+      const loginS5 = await login5('test2', 'test2');
+      const clientS5 = new Client(`ws://localhost:${PORT5}`);
+      const roomS5 = await clientS5.joinOrCreate('hall', { token: loginS5.body.token });
+      const mayS5 = { opened: null, replies: [] };
+      roomS5.onMessage('npc:opened', (m) => { mayS5.opened = m; });
+      roomS5.onMessage('npc:reply', (m) => { mayS5.replies.push(m); });
+      roomS5.send('move', { x: -17.0, y: 0, z: 10.4, rotY: -1.2, anim: 'idle', sitId: '' });
+      await sleep(500);
+      roomS5.send('npc:open', {});
+      const opened5 = await waitFor(() => mayS5.opened, 8000, 'mở phiên server 5').catch(() => null);
+      check('MWAPI thiếu key: mở phiên -> câu chào SCRIPTED như cũ (không phải brain mode)',
+        !!opened5 && typeof opened5.greeting === 'string' && opened5.greeting.length > 10 && !opened5.brain,
+        opened5 ? opened5.greeting : 'không mở được');
+      roomS5.send('npc:say', { text: 'Cho anh một latte' });
+      // Trí nhớ khách bền qua các lần chạy test: nếu test2 đã có món quen là
+      // latte từ lần chạy trước, scripted trả dạng "vẫn như cũ" thay vì
+      // "có ngay" — cả hai đều là xác nhận đúng của engine kịch bản.
+      const repS5 = await waitFor(() => mayS5.replies.find((r) => /Latte/.test(r.text || '') && /có ngay|vẫn như cũ/.test(r.text || '')),
+        8000, 'scripted xác nhận latte ở server 5').catch(() => null);
+      check('MWAPI thiếu key: gọi latte -> scripted xác nhận như cũ', !!repS5, repS5 ? repS5.text : '');
+      roomS5.send('npc:end', {});
+      await sleep(300);
+      await roomS5.leave();
+    } finally {
+      server5.kill('SIGTERM');
     }
   } catch (e) {
     check('Test hoàn thành không lỗi', false, e.message);
