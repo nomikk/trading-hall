@@ -53,6 +53,11 @@ button.ghost { background: transparent; border: 1px solid #6b543a !important; co
   border-radius: 999px; padding: 12px 20px; font-size: 15px; font-weight: 700; cursor: pointer;
   animation: pulse 1.6s ease-in-out infinite;
 }
+/* Nút dâng hương trong lúc cooldown: xám, tắt nhịp pulse, chữ đếm ngược */
+#sit-btn.cd {
+  background: #575046; color: #b8b0a2; cursor: default;
+  animation: none; opacity: .78;
+}
 @keyframes pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.07); } }
 
 #joystick {
@@ -344,22 +349,49 @@ button.ghost { background: transparent; border: 1px solid #6b543a !important; co
   position: relative; display: flex; width: 100%; max-width: 580px; margin: 4px auto 0;
   filter: drop-shadow(0 16px 30px rgba(0,0,0,.55));
   perspective: 1300px;
+  /* "Settle" của cả cuốn sách khi mở/gập: scale + nhún dọc + bóng đổ đi
+     cùng nhịp với 2 trang (xem .page ở dưới). */
+  transition: transform .46s cubic-bezier(0.22, 1, 0.36, 1), filter .46s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#book-reader.folded .book-open {
+  transform: scale(.965) translateY(6px);
+  filter: drop-shadow(0 7px 15px rgba(0,0,0,.42));
+  transition-duration: .38s;
 }
 .book-open .page {
   flex: 1; min-height: 240px; padding: 20px 18px; position: relative;
   background: linear-gradient(105deg, #f3e8cd, #f9f2df 55%, #efe3c6);
-  color: #3a2c18;
-  transition: transform .3s ease, opacity .3s ease;
+  color: #3a2c18; overflow: hidden;
+  /* Nhịp mở MỀM: 460ms easeOutQuint (cubic-bezier(0.22,1,0.36,1)) thay
+     cho 300ms ease mặc định bị chê CỨNG; gập thì nhanh hơn chút (380ms,
+     đặt ở trạng thái .folded vì transition lấy theo trạng thái đích). */
+  transition: transform .46s cubic-bezier(0.22, 1, 0.36, 1), opacity .46s cubic-bezier(0.22, 1, 0.36, 1);
 }
 /* Animation mở/gập sách: 2 trang xoay quanh GÁY (cạnh trong của mỗi
    trang) — trang trái origin phải, trang phải origin trái. Class
    'folded' trên #book-reader = tư thế đang gập; mở sách thì gỡ class để
-   trang bung ra, gập sách thì thêm class rồi ẩn sau ~290ms. Chỉ dùng
+   trang bung ra, gập sách thì thêm class rồi ẩn sau ~500ms. Chỉ dùng
    transform + opacity cho nhẹ. */
 .page-left { transform-origin: right center; }
-.page-right { transform-origin: left center; }
+.page-right { transform-origin: left center; transition-delay: 40ms, 40ms; } /* trang phải mở lệch nhịp ~40ms sau trang trái, ra dáng giấy thật */
+#book-reader.folded .page { transition-duration: .38s, .38s; }
 #book-reader.folded .page-left { transform: rotateY(52deg); opacity: 0; }
 #book-reader.folded .page-right { transform: rotateY(-52deg); opacity: 0; }
+/* Vệt sáng mềm quét ngang mỗi trang trong lúc sách mở ra (chạy 1 lần khi
+   class 'folded' được gỡ): gradient di chuyển bằng transform, opacity
+   thấp; trang phải trễ hơn trang trái 40ms cho liền mạch với lệch nhịp. */
+.book-open .page::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(100deg, transparent 25%, rgba(255,248,225,.5) 50%, transparent 75%);
+  transform: translateX(-85%); opacity: 0;
+}
+#book-reader:not(.folded) .page-left::after { animation: pageShine .55s ease-out .05s both; }
+#book-reader:not(.folded) .page-right::after { animation: pageShine .55s ease-out .09s both; }
+@keyframes pageShine {
+  0% { transform: translateX(-85%); opacity: 0; }
+  30% { opacity: .85; }
+  100% { transform: translateX(85%); opacity: 0; }
+}
 #book-reader .reader-nav { transition: opacity .25s ease; }
 #book-reader.folded .reader-nav { opacity: 0; }
 .page-left {

@@ -233,7 +233,11 @@ class HallRoom extends Room {
     // Hợp lệ -> broadcast cho cả phòng (mọi client chạy khói burst + avatar
     // người dâng cúi chào). Không hợp lệ -> 'incense:denied' riêng cho
     // người gửi để client hủy cutscene + hiện thời gian chờ còn lại.
-    this.onMessage('incense:offer', (client) => {
+    // Client gửi kèm anim đã tung ngẫu nhiên theo PnL của người dâng:
+    // 'vai' (vái đứng 3 nhịp) | 'lay' (lạy quỳ 1 lần). Server chỉ chấp
+    // nhận đúng 2 giá trị này, sai/thiếu -> 'vai'; anim được đưa vào
+    // broadcast để mọi client chạy đúng animation cho avatar người dâng.
+    this.onMessage('incense:offer', (client, data) => {
       const p = this.state.players.get(client.sessionId);
       const username = this.sessionUser.get(client.sessionId);
       if (!p || !username) return;
@@ -243,7 +247,8 @@ class HallRoom extends Room {
       const remain = INCENSE_COOLDOWN_MS - (now - (this.incenseLast.get(username) || 0));
       if (remain > 0) return client.send('incense:denied', { remainMs: remain, reason: 'cooldown' });
       this.incenseLast.set(username, now);
-      this.broadcast('incense:event', { sessionId: client.sessionId, displayName: p.name });
+      const anim = data && data.anim === 'lay' ? 'lay' : 'vai';
+      this.broadcast('incense:event', { sessionId: client.sessionId, displayName: p.name, anim });
     });
 
     // --- Panel trợ cấp xã hội: phải đứng gần quầy (server tự kiểm tra) ---

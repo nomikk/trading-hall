@@ -45,12 +45,11 @@ for (const [tx, tz] of DINING_TABLE_POS) {
 SEATS.push({ id: 'sofa_0', x: 18.3, z: 8.2, yaw: Math.PI / 2, sitY: 0.48, standBack: -2.85 });
 SEATS.push({ id: 'sofa_1', x: 18.3, z: 9.8, yaw: Math.PI / 2, sitY: 0.48, standBack: -2.85 });
 SEATS.push({ id: 'sofa_2', x: 14.4, z: 8.2, yaw: -Math.PI / 2, sitY: 0.48, standBack: -3.0 });
-SEATS.push({ id: 'sofa_3', x: 14.4, z: 9.8, yaw: -Math.PI / 2, sitY: 0.48, standBack: -3.0 });
+// Chỗ sofa_3 (14.4, 9.8 — đầu nam sofa lounge phía tây, gần kệ sách hơn)
+// do NPC trợ cấp xã hội ngồi cố định nên KHÔNG đưa vào SEATS: người chơi
+// không ngồi đè lên NPC được. Đầu bắc sofa_2 phía trên vẫn ngồi bình thường.
 SEATS.push({ id: 'sofa_4', x: 16.35, z: 6.6, yaw: Math.PI, sitY: 0.45, standBack: 1.5 });
 SEATS.push({ id: 'sofa_5', x: 16.35, z: 11.4, yaw: 0, sitY: 0.45, standBack: 1.5 });
-// Sofa trước kệ sách: 2 chỗ 2 bên nhân viên trợ cấp (ngồi giữa, x=14.6)
-SEATS.push({ id: 'sofa_6', x: 13.75, z: 15.55, yaw: 0, sitY: 0.48, standBack: -1.3 });
-SEATS.push({ id: 'sofa_7', x: 15.45, z: 15.55, yaw: 0, sitY: 0.48, standBack: -1.3 });
 const SEAT_BY_ID = {};
 for (const s of SEATS) SEAT_BY_ID[s.id] = s;
 
@@ -1333,89 +1332,109 @@ function updateSmoke(dt) {
   }
 }
 // Cúi chào khi dâng hương: nghiêng các bộ phận thân trên quanh trục hông
-// (y=0.8). Base transform được chụp lại mỗi khi bắt đầu cúi (avatar đang
-// đứng yên nên base ổn định); pose* chạy TRƯỚC trong cùng khung hình nên
-// không có tích lũy sai lệch. a = 0 -> khôi phục đúng base.
+// (piv = cao độ trục, mặc định 0.8 khi đứng; lạy quỳ dùng trục thấp hơn).
+// Base transform được chụp lại mỗi khi bắt đầu cúi (avatar đang đứng yên
+// nên base ổn định); pose* chạy TRƯỚC trong cùng khung hình nên không có
+// tích lũy sai lệch. a = 0 -> khôi phục đúng base.
+// DẤU GÓC: mặt model là -z nên góc ÂM mới là cúi TỚI TRƯỚC (về phía mặt),
+// góc dương là ngả ra sau — bản cũ dùng góc dương nên vái bị ngược hướng,
+// Diego bắt lỗi 08/12. Mọi cúi/lạy đều dùng góc âm.
 function captureBowBase(av) {
   av._bowParts = [av.body, av.head, av.cap, av.brim, av.armL, av.armR]
     .map((m) => ({ m, y: m.position.y, z: m.position.z, rx: m.rotation.x }));
 }
-function setBow(av, a) {
+function setBow(av, a, piv = 0.8) {
   if (!av._bowParts) captureBowBase(av);
-  const PIV = 0.8, c = Math.cos(a), s = Math.sin(a);
+  const c = Math.cos(a), s = Math.sin(a);
   for (const p of av._bowParts) {
-    const y = p.y - PIV;
-    p.m.position.y = PIV + y * c - p.z * s;
+    const y = p.y - piv;
+    p.m.position.y = piv + y * c - p.z * s;
     p.m.position.z = y * s + p.z * c;
     p.m.rotation.x = p.rx + a;
   }
 }
 const bows = new Map(); // 'me' | sessionId -> mốc bắt đầu (ms) — 3 nhịp cúi
+// Nhịp vái đã CHẬM LẠI 20% theo yêu cầu của Diego (mọi thời lượng ×1.25):
+// 1 nhịp 1.05s -> 1.3125s, 3 nhịp ≈ 3.94s, cửa sổ tổng 3.3s -> 4.2s.
+const BOW_CYCLE = 1.3125, BOW_TOTAL = 4.2;
 function applyBow(av, key, nowMs) {
   const start = bows.get(key);
   if (start === undefined) {
-    if (av._bowOn) { setBow(av, 0); av._bowOn = false; }
+    if (av._bowOn && !av._layOn) { setBow(av, 0); av._bowOn = false; }
     return;
   }
   const el = (nowMs - start) / 1000;
-  if (el > 3.3) { bows.delete(key); setBow(av, 0); av._bowOn = false; return; }
+  if (el > BOW_TOTAL) { bows.delete(key); setBow(av, 0); av._bowOn = false; return; }
   if (!av._bowOn) { captureBowBase(av); av._bowOn = true; }
-  const cyc = el / 1.05, idx = Math.floor(cyc), frac = cyc - idx;
-  setBow(av, idx < 3 ? 0.3 * Math.sin(Math.PI * Math.min(1, frac * 1.2)) : 0);
+  const cyc = el / BOW_CYCLE, idx = Math.floor(cyc), frac = cyc - idx;
+  setBow(av, idx < 3 ? -0.3 * Math.sin(Math.PI * Math.min(1, frac * 1.2)) : 0);
 }
 
-/* ============ Nhân viên TRỢ CẤP XÃ HỘI (tĩnh, vest đen, ngồi sofa cạnh kệ sách) ============ */
-// NGỒI chễm chệ trên sofa đặt trước kệ sách (kệ ở 14.6, z≈17.85 tường
-// trước đông), sofa quay mặt ra sảnh (-z), NPC ngồi giữa sofa ngả lưng
-// nhẹ. Vị trí PHẢI khớp WELFARE trong server/layout.js (server kiểm
-// khoảng cách khi panel xin dữ liệu). NPC này KHÔNG chat — bấm E chỉ mở
-// panel trợ cấp. (Trước đây đứng sau bàn quầy ở x=5.2 — đã dời theo yêu
-// cầu của Diego 08/12.)
-const WELFARE_POS = { x: 14.6, z: 15.55 };
-const WELFARE_SIT_Y = 0.48; // = sitY của ghế sofa trong SEATS
+// LẠY khi dâng hương (animation thứ hai, tỉ lệ ngẫu nhiên theo PnL — xem
+// pLay): quỳ xuống + cúi sâu 1 lần, tổng ~5.75s theo đúng nhịp chậm mới:
+//   0–1.3s   quỳ xuống: group hạ 0.30 (đầu gối chạm sàn), chân gập ra sau
+//   1.3–2.9s cúi sâu dần tới -1.15 rad (~66°) quanh trục hông khi quỳ (0.5)
+//   2.9–3.8s giữ nguyên tư thế cúi sâu (~0.9s)
+//   3.8–4.9s ngẩng lên thẳng lưng
+//   4.9–5.75s đứng dậy về tư thế thường
+// Độ hạ group đi qua av._kneelY — vòng lặp chính cộng vào position.y của
+// avatar (cả 'me' lẫn remote) sau khi đặt vị trí theo state.
+const lays = new Map(); // 'me' | sessionId -> mốc bắt đầu (ms)
+const LAY_TOTAL = 5.75;
+const easeIO = (x) => (x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2);
+function resetLayPose(av) {
+  av._kneelY = 0;
+  av.legL.rotation.x = 0;
+  av.legR.rotation.x = 0;
+}
+function applyLay(av, key, nowMs) {
+  const start = lays.get(key);
+  if (start === undefined) {
+    if (av._layOn) { resetLayPose(av); if (!bows.has(key)) { setBow(av, 0); av._bowOn = false; } av._layOn = false; }
+    return;
+  }
+  const el = (nowMs - start) / 1000;
+  if (el > LAY_TOTAL) {
+    lays.delete(key);
+    resetLayPose(av);
+    setBow(av, 0);
+    av._layOn = false; av._bowOn = false;
+    return;
+  }
+  av._layOn = true;
+  let kneel, bowA;
+  if (el < 1.3) { kneel = easeIO(el / 1.3); bowA = 0; }
+  else if (el < 2.9) { kneel = 1; bowA = easeIO((el - 1.3) / 1.6); }
+  else if (el < 3.8) { kneel = 1; bowA = 1; }
+  else if (el < 4.9) { kneel = 1; bowA = 1 - easeIO((el - 3.8) / 1.1); }
+  else { kneel = 1 - easeIO(Math.min(1, (el - 4.9) / 0.85)); bowA = 0; }
+  av._kneelY = -0.30 * kneel;
+  av.legL.rotation.x = -1.45 * kneel;
+  av.legR.rotation.x = -1.45 * kneel;
+  if (!av._bowOn) { captureBowBase(av); av._bowOn = true; }
+  setBow(av, -1.15 * bowA, 0.5);
+}
+
+/* ============ Nhân viên TRỢ CẤP XÃ HỘI (tĩnh, vest đen, ngồi sofa lounge) ============ */
+// NGỒI chễm chệ trên sofa lounge CÓ SẴN phía tây của khu lounge nam-đông
+// (sofa dài tại 14.35, 9 — dựng trong khối lounge ở trên, KHÔNG dựng sofa
+// riêng): NPC chiếm chỗ đầu nam (14.4, 9.8 — chỗ sofa_3 cũ, đầu gần kệ
+// sách hơn), quay mặt +x về phía bàn dài như người ngồi sofa_2 ở đầu bắc.
+// Vị trí PHẢI khớp WELFARE trong server/layout.js (server kiểm khoảng
+// cách khi panel xin dữ liệu). NPC này KHÔNG chat — bấm E chỉ mở panel
+// trợ cấp. KHÔNG có bảng hiệu (Diego chốt bỏ hẳn 08/12; nhận diện bằng
+// nhãn tên nổi + vest đen). Lịch sử: bàn quầy x=5.2 -> sofa dựng tạm
+// trước kệ sách -> sofa lounge có sẵn.
+const WELFARE_POS = { x: 14.4, z: 9.8 };
+const WELFARE_SIT_Y = 0.48; // = sitY của ghế sofa lounge trong SEATS
 const welfareAv = makeAvatar({ name: 'Trợ cấp xã hội', npc: true, suit: true });
 welfareAv.group.position.set(WELFARE_POS.x, WELFARE_SIT_Y, WELFARE_POS.z);
-welfareAv.group.rotation.y = 0; // mặt model là -z: ngồi quay ra sảnh
+// Thứ tự xoay YXZ: yaw áp trước, độ ngả lưng (rotation.x đặt mỗi khung
+// hình trong vòng lặp chính) mới nghiêng theo TRỤC LOCAL của avatar —
+// ngả đúng ra sau lưng dù đang quay mặt +x.
+welfareAv.group.rotation.order = 'YXZ';
+welfareAv.group.rotation.y = -Math.PI / 2; // như ghế sofa_2/sofa_3: mặt +x về phía bàn
 welfareAv.blob.position.y = 0.02 - WELFARE_SIT_Y; // bóng tiếp đất giữ ở mặt sàn
-{
-  // Sofa 3 chỗ (cùng hình khối với sofa lounge): da nâu + đệm, lưng về
-  // phía kệ sách (+z), mặt ngồi hướng ra sảnh (-z).
-  const sofaMat = gradMat(COL.leatherTop, COL.leatherBottom, 0.7);
-  const cushionMat = gradMat('#7a5233', '#573c22', 0.75);
-  const g = new THREE.Group();
-  g.position.set(WELFARE_POS.x, 0, WELFARE_POS.z);
-  box(3.6, 0.55, 1.25, sofaMat, 0, 0.42, 0, g);
-  box(3.6, 1.05, 0.3, sofaMat, 0, 0.95, 0.52, g);
-  box(0.32, 0.75, 1.25, sofaMat, -1.78, 0.68, 0, g);
-  box(0.32, 0.75, 1.25, sofaMat, 1.78, 0.68, 0, g);
-  box(1.6, 0.18, 1.0, cushionMat, -0.85, 0.76, -0.05, g);
-  box(1.6, 0.18, 1.0, cushionMat, 0.85, 0.76, -0.05, g);
-  scene.add(g);
-  contact(WELFARE_POS.x, WELFARE_POS.z, 4.0, 1.9);
-  // Bảng hiệu ĐỨNG nhỏ cạnh sofa (phía tây), hơi xoay về phía khách tới.
-  const signCanvas = document.createElement('canvas');
-  signCanvas.width = 640; signCanvas.height = 112;
-  const sctx = signCanvas.getContext('2d');
-  sctx.fillStyle = '#241a10'; sctx.fillRect(0, 0, 640, 112);
-  sctx.strokeStyle = '#f2b33d'; sctx.lineWidth = 5; sctx.strokeRect(6, 6, 628, 100);
-  sctx.fillStyle = '#f4f1ea'; sctx.font = "700 44px 'Avenir Next','Trebuchet MS',system-ui,sans-serif";
-  sctx.textAlign = 'center'; sctx.textBaseline = 'middle';
-  sctx.fillText('TRỢ CẤP XÃ HỘI', 320, 58);
-  const signTex = new THREE.CanvasTexture(signCanvas);
-  signTex.encoding = THREE.sRGBEncoding;
-  const signG = new THREE.Group();
-  signG.position.set(12.1, 0, 15.05);
-  signG.rotation.y = 0.5;
-  box(1.6, 0.62, 0.06, mat(0x2c2119, 0.8), 0, 0.78, 0, signG);
-  box(0.07, 0.5, 0.07, mat(0x5d4630, 0.8), -0.62, 0.25, 0, signG);
-  box(0.07, 0.5, 0.07, mat(0x5d4630, 0.8), 0.62, 0.25, 0, signG);
-  const signFace = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.27), new THREE.MeshBasicMaterial({ map: signTex }));
-  signFace.position.set(0, 0.78, -0.04);
-  signFace.rotation.y = Math.PI; // mặt chữ hướng ra sảnh (-z)
-  signG.add(signFace);
-  scene.add(signG);
-  contact(12.1, 15.05, 1.7, 0.8);
-}
 
 /* ============ Toast thông báo ngắn ============ */
 let toastTimer = null;
@@ -1698,7 +1717,7 @@ const INTERACTABLES = [
   { type: 'closet', x: -17.55, z: -13.8, label: '🧰 E · Kho dụng cụ' },
   { type: 'may', x: MAY_POS.x, z: MAY_POS.z, label: '💬 E · Nói chuyện với Mây' },
   { type: 'incense', x: INCENSE_POS.x, z: INCENSE_POS.z, label: '🪔 E · Dâng hương' },
-  { type: 'welfare', x: WELFARE_POS.x, z: 14.9, label: '🤝 E · Trợ cấp xã hội' },
+  { type: 'welfare', x: WELFARE_POS.x, z: WELFARE_POS.z, label: '🤝 E · Trợ cấp xã hội' },
 ];
 function nearestInteractable() {
   if (state.sitting) return { type: 'stand', label: '🚶 E · Đứng dậy' };
@@ -1856,8 +1875,9 @@ function openReader(i) {
   bookFan.style.display = 'none';
   bookReader.style.display = 'block';
   // Animation MỞ sách: 2 trang bắt đầu ở tư thế gập quanh gáy (class
-  // 'folded' trong style.css) rồi bung mở trong ~300ms — chỉ transform +
-  // opacity, không thư viện.
+  // 'folded' trong style.css) rồi bung mở trong ~460ms với easing mềm
+  // easeOutQuint + trang phải lệch nhịp 40ms — chỉ transform + opacity,
+  // không thư viện.
   bookReader.classList.add('folded');
   requestAnimationFrame(() => requestAnimationFrame(() => {
     bookReader.classList.remove('folded');
@@ -1875,15 +1895,15 @@ function closeReader(silent) {
     bookFan.style.display = '';
     return;
   }
-  // Animation GẬP sách: 2 trang gập lại quanh gáy (~290ms) rồi mới ẩn
-  // hẳn và hiện lại quạt chọn sách.
+  // Animation GẬP sách: 2 trang gập lại quanh gáy (~380ms + 40ms lệch
+  // nhịp của trang phải) rồi mới ẩn hẳn và hiện lại quạt chọn sách.
   bookReader.classList.add('folded');
   readerCloseTimer = setTimeout(() => {
     readerCloseTimer = null;
     bookReader.style.display = 'none';
     bookReader.classList.remove('folded');
     bookFan.style.display = 'block';
-  }, 290);
+  }, 500);
 }
 function flipPage(dir) {
   if (!readerOpen || flipping) return;
@@ -2198,21 +2218,51 @@ feedbackSend.addEventListener('click', async () => {
 });
 
 /* ============ Dâng hương: cutscene phía client ============ */
-// Bấm E -> gửi 'incense:offer' và chạy cutscene NGAY (không chờ server):
-// letterbox trượt vào, camera lướt tới lư hương, nhân vật cúi chào 3 nhịp
-// (bows), ~4.6s rồi trả điều khiển. Server từ chối (xa/cooldown) mà về kịp
-// lúc mới bắt đầu (<0.9s) thì hủy cutscene + hiện dòng chờ. Khói bùng +
-// que hương mới do 'incense:event' (broadcast cả phòng) kích hoạt trễ
-// ~0.9s để khớp nhịp cúi đầu tiên.
-let cutscene = null;   // { start } — đang trong cutscene dâng hương
+// Bấm E -> tung ngẫu nhiên VÁI/LẠY theo PnL (pLay), gửi 'incense:offer'
+// kèm anim và chạy cutscene NGAY (không chờ server): letterbox trượt
+// vào, camera lướt tới lư hương, avatar bị ÉP QUAY MẶT thẳng về lư rồi
+// mới cúi/lạy. Toàn bộ nhịp đã chậm lại 20% so với bản đầu (×1.25):
+// cutscene 5.75s. Server từ chối (xa/cooldown) mà về kịp lúc mới bắt đầu
+// (<0.9s) thì hủy cutscene + hiện dòng chờ. Khói bùng + que hương mới do
+// 'incense:event' (broadcast cả phòng) kích hoạt trễ ~1.1s để khớp nhịp
+// cúi đầu tiên.
+// Xác suất ra LẠY theo PnL của chính người dâng (chốt với Diego 08/12):
+// PnL >= 0 -> 20%. PnL âm: tăng dần theo độ sâu của lỗ, tiệm cận tối đa
+// 70% (tỉ lệ vái:lạy tiến tới 30:70, không bao giờ vượt):
+//   p = 0.20 + 0.50 * loss/(loss + 250), loss = max(0, -pnl) theo USD.
+// Mốc: pnl 0 -> 0.20 · -250 -> 0.45 · -500 -> ~0.533 · -1500 -> ~0.629.
+function pLay(pnl) {
+  const loss = Math.max(0, -(pnl || 0));
+  return 0.20 + 0.50 * (loss / (loss + 250));
+}
+// PnL cá nhân của chính mình: đọc từ state server (field pnl trên player
+// của mình); dự phòng bằng số đã vẽ trên nhãn tên (pnlShown, đã làm tròn).
+function myPnl() {
+  if (room && room.sessionId && room.state && room.state.players) {
+    const p = room.state.players.get(room.sessionId);
+    if (p && typeof p.pnl === 'number') return p.pnl;
+  }
+  return me && me.av.pnlTag && typeof me.av.pnlTag.pnlShown === 'number' ? me.av.pnlTag.pnlShown : 0;
+}
+const INCENSE_CUT_MS = 5750; // 4.6s x 1.25 — cả vái lẫn lạy cùng khung giờ này
+const INCENSE_CD_MS = 15000; // khớp INCENSE_COOLDOWN_MS mặc định phía server
+let cutscene = null;   // { start, anim } — đang trong cutscene dâng hương
 let cinePos = null;    // vị trí camera điện ảnh (nội suy mềm)
 let camBlend = null;   // { from, t } — lướt camera về góc thường sau cutscene
+let incenseCdUntil = 0; // mốc performance.now() hết cooldown của CHÍNH MÌNH
 function startIncense() {
   if (cutscene || !room) return;
-  room.send('incense:offer', {});
-  cutscene = { start: performance.now() };
-  bows.set('me', performance.now());
-  // Quay mặt thẳng về lư hương
+  if (performance.now() < incenseCdUntil) return; // đang cooldown: im lặng bỏ qua
+  const anim = Math.random() < pLay(myPnl()) ? 'lay' : 'vai';
+  room.send('incense:offer', { anim });
+  cutscene = { start: performance.now(), anim };
+  incenseCdUntil = performance.now() + INCENSE_CD_MS; // lạc quan; server denied sẽ đồng bộ lại
+  if (anim === 'lay') { bows.delete('me'); lays.set('me', performance.now()); }
+  else { lays.delete('me'); bows.set('me', performance.now()); }
+  // ÉP QUAY MẶT thẳng về lư hương: đặt state.yaw đích — vòng lặp chính nội
+  // suy rotation.y của avatar về yaw này trong ~300ms (đúng lúc letterbox
+  // trượt vào) và gửi rotY thật lên server ở nhịp 20Hz, nên người chơi
+  // khác cũng thấy nhân vật quay đúng hướng trước khi cúi TỚI TRƯỚC.
   state.yaw = Math.atan2(-(INCENSE_POS.x - state.pos.x), -(INCENSE_POS.z - state.pos.z));
   cinePos = camera.position.clone();
   document.getElementById('letterbox').classList.add('on');
@@ -2227,23 +2277,29 @@ function onIncenseDenied(msg) {
   if (cutscene && performance.now() - cutscene.start < 900) {
     endCutscene();
     bows.delete('me');
-    if (me) setBow(me.av, 0);
-    if (me) me.av._bowOn = false;
+    lays.delete('me');
+    if (me) { setBow(me.av, 0); resetLayPose(me.av); me.av._bowOn = false; me.av._layOn = false; }
   }
   if (!msg) return;
+  // Đồng bộ cooldown phía client theo đúng remainMs server trả; bị từ
+  // chối vì XA thì server không tính cooldown -> xóa mốc lạc quan.
+  if (msg.reason === 'cooldown') incenseCdUntil = performance.now() + (msg.remainMs || 0);
+  else if (msg.reason === 'far') incenseCdUntil = 0;
   if (msg.reason === 'far') showToast('Lại gần lư hương hơn mới dâng hương được');
   else showToast(`Mới dâng hương xong, đợi thêm ${Math.max(1, Math.ceil((msg.remainMs || 0) / 1000))}s`);
 }
 function onIncenseEvent(msg) {
   if (!msg) return;
-  // Người dâng (kể cả người khác) cúi chào trên máy của mọi người
+  // Người dâng (kể cả người khác) cúi/lạy trên máy của mọi người, đúng
+  // theo field anim server broadcast (server đã validate 'vai' | 'lay').
   if (room && msg.sessionId && msg.sessionId !== room.sessionId) {
-    bows.set(msg.sessionId, performance.now());
+    if (msg.anim === 'lay') { bows.delete(msg.sessionId); lays.set(msg.sessionId, performance.now()); }
+    else { lays.delete(msg.sessionId); bows.set(msg.sessionId, performance.now()); }
   }
   setTimeout(() => {
     if (incenseNewStick) incenseNewStick.visible = true;
     smokeState.burst = 1;
-  }, 900);
+  }, 1125);
 }
 
 /* ============ Panel trợ cấp xã hội ============ */
@@ -2517,7 +2573,7 @@ function loop(now) {
   // Avatar local (chưa đăng nhập thì chưa có avatar)
   if (me) {
     const sitY = state.sitting ? state.sitting.sitY : 0;
-    me.av.group.position.set(state.pos.x, state.pos.y + sitY, state.pos.z);
+    me.av.group.position.set(state.pos.x, state.pos.y + sitY + (me.av._kneelY || 0), state.pos.z);
     let cur = me.av.group.rotation.y;
     let target = state.yaw;
     while (target - cur > Math.PI) target -= Math.PI * 2;
@@ -2525,6 +2581,7 @@ function loop(now) {
     me.av.group.rotation.y = cur + (target - cur) * Math.min(1, dt * 12);
     posePlayer(me.av, state.sitting ? 'sit' : (moving ? 'run' : 'idle'), t, moving);
     applyBow(me.av, 'me', now);
+    applyLay(me.av, 'me', now);
     me.av.blob.position.y = 0.02 + g2 - me.av.group.position.y;
   }
 
@@ -2538,6 +2595,7 @@ function loop(now) {
     });
   }
   // Nút tương tác trên màn hình: nhãn đổi theo ngữ cảnh gần nhất
+  sitBtn.classList.remove('cd');
   if (!me) {
     sitBtn.style.display = 'none';
   } else if (npcPanelOpen) {
@@ -2551,15 +2609,26 @@ function loop(now) {
   } else {
     const it = nearestInteractable();
     sitBtn.style.display = it ? 'block' : 'none';
-    if (it) sitBtn.textContent = (it.type === 'may' && mayBusyOther) ? '💬 Mây đang trò chuyện' : it.label;
+    // Đang cooldown dâng hương: nút XÁM + đếm ngược giây ngay trên nút,
+    // bấm E lúc này bị startIncense bỏ qua im lặng (không toast, không
+    // gửi offer) — server vẫn là lớp chặn cuối.
+    const cdLeft = it && it.type === 'incense' ? incenseCdUntil - now : 0;
+    if (it && cdLeft > 0) {
+      sitBtn.classList.add('cd');
+      sitBtn.textContent = `🪔 Dâng hương · ${Math.ceil(cdLeft / 1000)}s`;
+    } else if (it) {
+      sitBtn.textContent = (it.type === 'may' && mayBusyOther) ? '💬 Mây đang trò chuyện' : it.label;
+    }
   }
 
   // Mây: pose thở nhẹ tại chỗ. Nhân viên trợ cấp: pose NGỒI (gập chân như
   // người chơi ngồi ghế) + ngả lưng nhẹ ra sau cho chễm chệ — poseNpc reset
-  // group.rotation.x mỗi lần gọi nên độ ngả phải đặt SAU poseNpc.
+  // group.rotation.x mỗi lần gọi nên độ ngả phải đặt SAU poseNpc. Group
+  // của NPC dùng thứ tự xoay YXZ nên rotation.x DƯƠNG = ngả ra sau theo
+  // trục local (về phía lưng sofa), đúng dù avatar quay mặt +x.
   poseNpc(mayAv, 'idle', t, false);
   poseNpc(welfareAv, 'rest', t, false);
-  welfareAv.group.rotation.x = -0.09;
+  welfareAv.group.rotation.x = 0.09;
   welfareAv.armL.rotation.x = -0.42;
   welfareAv.armR.rotation.x = -0.42;
   if (myMaySession && !mayAwaySent && room
@@ -2580,9 +2649,9 @@ function loop(now) {
     clampN(cz, -17.3, 17.5),
   );
   if (cutscene && cinePos) {
-    // Cutscene dâng hương (~4.6s): camera lướt tới khung hình lư hương +
-    // người dâng, hết giờ thì tự trả điều khiển.
-    if (now - cutscene.start >= 4600) endCutscene();
+    // Cutscene dâng hương (5.75s — nhịp đã chậm 20%): camera lướt tới
+    // khung hình lư hương + người dâng, hết giờ thì tự trả điều khiển.
+    if (now - cutscene.start >= INCENSE_CUT_MS) endCutscene();
     const target = new THREE.Vector3(INCENSE_POS.x + 2.9, 2.05, INCENSE_POS.z - 3.9);
     cinePos.lerp(target, 1 - Math.exp(-3.2 * dt));
     camera.position.copy(cinePos);
@@ -2605,12 +2674,14 @@ function loop(now) {
   for (const [sid, r] of remotes) {
     const sitOff = r.anim === 'sit' ? ((SEAT_BY_ID[r.sitId] || {}).sitY ?? 0.42) : 0;
     r.av.group.position.lerp(new THREE.Vector3(r.tx, r.ty + sitOff, r.tz), k);
+    r.av.group.position.y += (r.av._kneelY || 0); // độ hạ người khi LẠY (applyLay đặt)
     let dr = r.trot - r.av.group.rotation.y;
     while (dr > Math.PI) dr -= Math.PI * 2; while (dr < -Math.PI) dr += Math.PI * 2;
     r.av.group.rotation.y += dr * k;
     const mv = Math.hypot(r.tx - r.av.group.position.x, r.tz - r.av.group.position.z) > 0.05;
     posePlayer(r.av, r.anim, t, mv);
     applyBow(r.av, sid, now);
+    applyLay(r.av, sid, now);
     r.av.blob.position.y = 0.02 + r.ty - r.av.group.position.y;
   }
   for (const r of npcAvatars) {

@@ -94,6 +94,28 @@ async function main() {
       welfareMod.dayKeyVN(new Date('2026-12-08T03:00:00Z')));
   }
 
+  // --- Dâng hương: unit hàm pLay (xác suất LẠY theo PnL) ---
+  // pLay sống trong client/main.js (script trình duyệt, không require
+  // được) -> trích ĐÚNG đoạn source của hàm từ file đã ship rồi eval để
+  // kiểm các mốc Diego chốt, tránh lệch giữa test và code thật.
+  {
+    const fs = require('fs');
+    const src = fs.readFileSync(path.join(__dirname, '..', 'client', 'main.js'), 'utf8');
+    const m = src.match(/function pLay\(pnl\) \{[\s\S]*?\n\}/);
+    check('Hương unit: tìm thấy hàm pLay trong client/main.js', !!m);
+    if (m) {
+      const pLay = eval(`(${m[0]})`);
+      const near = (a, b) => Math.abs(a - b) < 0.001;
+      check('Hương unit: pLay(0) = 0.20 (PnL >= 0 -> lạy 20%)',
+        near(pLay(0), 0.20) && near(pLay(300), 0.20), `p(0)=${pLay(0)}, p(300)=${pLay(300)}`);
+      check('Hương unit: pLay(-250) = 0.45', near(pLay(-250), 0.45), `p=${pLay(-250)}`);
+      check('Hương unit: pLay(-500) ≈ 0.533', near(pLay(-500), 0.5333), `p=${pLay(-500)}`);
+      check('Hương unit: pLay(-1500) ≈ 0.629', near(pLay(-1500), 0.6286), `p=${pLay(-1500)}`);
+      check('Hương unit: lỗ cực sâu vẫn KHÔNG vượt 0.70 (tiệm cận 30:70)',
+        pLay(-1e9) < 0.70 && pLay(-1e9) > 0.69, `p=${pLay(-1e9)}`);
+    }
+  }
+
   const server = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
     env: { ...process.env, PORT: String(PORT), TRADING_ENABLED: '1', INCENSE_COOLDOWN_MS: '700' },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -300,23 +322,32 @@ async function main() {
     check('Server 1 (env TRADING_ENABLED=1): state.tradingEnabled = true',
       roomB.state.tradingEnabled === true, `tradingEnabled=${roomB.state.tradingEnabled}`);
 
-    // --- Trợ cấp xã hội: welfare:get cạnh sofa (vị trí mới) + PnL + reset ---
+    // --- Trợ cấp xã hội: welfare:get cạnh sofa lounge (vị trí mới) + PnL + reset ---
     let welfareData = null;
     roomA.onMessage('welfare:data', (m) => { welfareData = m; });
-    // Vị trí CŨ (bàn quầy ở x=5.2, đã bỏ): đứng đó xin dữ liệu phải bị từ
-    // chối khoảng cách (server WELFARE nay ở sofa trước kệ sách 14.6,15.55)
+    // Vị trí CŨ NHẤT (bàn quầy ở x=5.2, đã bỏ): đứng đó xin dữ liệu phải
+    // bị từ chối khoảng cách (server WELFARE nay ở sofa lounge 14.4,9.8)
     roomA.send('move', { x: 5.2, y: 0, z: 15.6, rotY: 0, anim: 'idle', sitId: '' });
     await sleep(500);
     roomA.send('welfare:get', {});
     await sleep(1200);
     check('Welfare: đứng ở vị trí cũ (x=5.2) -> bị từ chối khoảng cách, không nhận welfare:data',
       welfareData === null, welfareData ? 'vẫn nhận được dữ liệu' : 'đúng, không có dữ liệu');
-    // Vị trí MỚI: đứng trước sofa trợ cấp cạnh kệ sách -> nhận dữ liệu
+    // Vị trí sofa DỰNG TẠM vòng trước (14.6, 15.55 trước kệ sách, đã xóa):
+    // đứng đó cũng phải bị từ chối
     roomA.send('move', { x: 14.6, y: 0, z: 14.9, rotY: 0, anim: 'idle', sitId: '' });
     await sleep(500);
     roomA.send('welfare:get', {});
+    await sleep(1200);
+    check('Welfare: đứng ở vị trí sofa tạm vòng trước (14.6,14.9) -> bị từ chối khoảng cách',
+      welfareData === null, welfareData ? 'vẫn nhận được dữ liệu' : 'đúng, không có dữ liệu');
+    // Vị trí MỚI: đứng trước sofa lounge phía tây (phía bàn dài, x=16.2,
+    // z=9.8 — cách NPC ngồi ở 14.4,9.8 đúng 1.8m) -> nhận dữ liệu
+    roomA.send('move', { x: 16.2, y: 0, z: 9.8, rotY: 0, anim: 'idle', sitId: '' });
+    await sleep(500);
+    roomA.send('welfare:get', {});
     const gotWelfare = await waitFor(() => welfareData, 8000, 'A nhận welfare:data').catch(() => null);
-    check('Welfare: đứng gần sofa trợ cấp (vị trí mới) -> nhận welfare:data, số dư khởi điểm đúng 500, PnL 0',
+    check('Welfare: đứng trước sofa lounge (vị trí mới) -> nhận welfare:data, số dư khởi điểm đúng 500, PnL 0',
       !!gotWelfare && gotWelfare.me.balance === 500 && gotWelfare.me.pnl === 0 && gotWelfare.me.rescuedToday === false,
       gotWelfare ? `balance=${gotWelfare.me.balance}, pnl=${gotWelfare.me.pnl}` : 'không nhận được');
     check('Welfare: bảng toàn sảnh có cả test1 + test2, log có sự kiện khởi tạo của test1',
@@ -351,7 +382,9 @@ async function main() {
     await sleep(500);
     roomA.send('incense:offer', {});
     const ev1 = await waitFor(() => incenseEvents.find((e) => e.displayName === 'test1'), 8000, 'B nhận incense:event lần 1').catch(() => null);
-    check('Hương: offer hợp lệ -> cả phòng nhận incense:event của test1', !!ev1, ev1 ? `sessionId=${(ev1.sessionId || '').slice(0, 6)}…` : 'không nhận được');
+    check('Hương: offer hợp lệ -> cả phòng nhận incense:event của test1, anim mặc định = vai',
+      !!ev1 && ev1.anim === 'vai',
+      ev1 ? `sessionId=${(ev1.sessionId || '').slice(0, 6)}…, anim=${ev1.anim}` : 'không nhận được');
     roomA.send('incense:offer', {});
     const denied = await waitFor(() => incenseDenied, 8000, 'A nhận incense:denied').catch(() => null);
     check('Hương: offer ngay lần 2 -> bị denied vì cooldown, còn thời gian chờ > 0',
@@ -362,6 +395,20 @@ async function main() {
     const evCount = await waitFor(() => (incenseEvents.filter((e) => e.displayName === 'test1').length >= 2 ? true : null),
       8000, 'B nhận incense:event lần 2 sau cooldown').catch(() => null);
     check('Hương: hết cooldown -> offer lại được', !!evCount, `events=${incenseEvents.length}`);
+    // anim 'lay' gửi lên -> broadcast phải mang đúng anim 'lay'
+    await sleep(900);
+    roomA.send('incense:offer', { anim: 'lay' });
+    const evLay = await waitFor(() => incenseEvents.filter((e) => e.displayName === 'test1')[2] || null,
+      8000, 'B nhận incense:event lần 3 (lay)').catch(() => null);
+    check('Hương: offer {anim:"lay"} -> event mang anim "lay"',
+      !!evLay && evLay.anim === 'lay', evLay ? `anim=${evLay.anim}` : 'không nhận được event lần 3');
+    // anim rác -> server ép về 'vai'
+    await sleep(900);
+    roomA.send('incense:offer', { anim: 'nhay-mua' });
+    const evBogus = await waitFor(() => incenseEvents.filter((e) => e.displayName === 'test1')[3] || null,
+      8000, 'B nhận incense:event lần 4 (anim rác)').catch(() => null);
+    check('Hương: offer {anim:"nhay-mua"} -> server ép event về anim "vai"',
+      !!evBogus && evBogus.anim === 'vai', evBogus ? `anim=${evBogus.anim}` : 'không nhận được event lần 4');
 
     // --- NPC Mây: phiên trò chuyện 1-1 ở quầy cafe (npcMay.js) ---
     const npcA = { opened: null, replies: [], errors: [] };
