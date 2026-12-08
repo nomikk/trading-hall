@@ -9,15 +9,19 @@ const { Room, ServerError } = require('colyseus');
 const { Schema, MapSchema, ArraySchema, defineTypes } = require('@colyseus/schema');
 const { Feed } = require('./feed');
 const { createNpcs } = require('./npcSim');
-const { HALL, MAY } = require('./layout');
+const { HALL, MAY, INCENSE, WELFARE } = require('./layout');
 const { createMay } = require('./npcMay');
 const npcBridge = require('./npcBridge');
 const accounts = require('./accounts');
+const welfare = require('./welfare');
 
 class Player extends Schema {}
 defineTypes(Player, {
   name: 'string', role: 'string', x: 'float64', y: 'float64', z: 'float64',
   rotY: 'float64', anim: 'string', sitId: 'string',
+  // PnL CÁ NHÂN của tài khoản (sổ trợ cấp xã hội — welfare.js): client vẽ
+  // cạnh tên người chơi trên nhãn nổi, xanh lá khi lãi / đỏ khi lỗ.
+  pnl: 'float64',
 });
 
 class NpcState extends Schema {}
@@ -43,6 +47,10 @@ defineTypes(HallState, {
 });
 
 const START_BALANCE = 10000;
+// Khu dâng hương: cooldown 15s/người phía server chống spam (env
+// INCENSE_COOLDOWN_MS ghi đè được — test dùng giá trị nhỏ).
+const INCENSE_COOLDOWN_RAW = parseInt(process.env.INCENSE_COOLDOWN_MS || '15000', 10);
+const INCENSE_COOLDOWN_MS = Number.isFinite(INCENSE_COOLDOWN_RAW) ? INCENSE_COOLDOWN_RAW : 15000;
 // Giao dịch paper TẠM TẮT theo yêu cầu của Diego: chỉ bật khi env
 // TRADING_ENABLED='1'. Tắt thì đặt/đóng lệnh bị từ chối, reset vẫn dùng được.
 const TRADING_ENABLED = process.env.TRADING_ENABLED === '1';
@@ -77,6 +85,8 @@ class HallRoom extends Room {
     this.sessionUser = new Map(); // sessionId -> username
     // Chat: giữ 50 tin gần nhất trong RAM, gửi lại cho người vừa join.
     this.chatLog = [];
+    // Dâng hương: mốc dâng gần nhất theo username (cooldown phía server).
+    this.incenseLast = new Map();
 
     // NPC Mây (quầy cafe): module hội thoại riêng giữ trạng thái phiên 1-1,
     // khóa/bận, trí nhớ khách. Room chỉ chuyển tiếp message + tick 1s.
@@ -193,12 +203,68 @@ class HallRoom extends Room {
       const pnl = pnlOf(pos, this.feed.price[pos.symbol]);
       this.state.balance += pnl;
       this.state.positions.splice(idx, 1);
+      // Sổ cá nhân của NGƯỜI CHỐT lệnh: cộng đúng delta PnL của lệnh này,
+      // rồi kiểm tra hồi vốn trợ cấp (số dư có thể vừa rơi xuống dưới $10).
+      const closer = this.sessionUser.get(client.sessionId);
+      if (closer) {
+        welfare.ensure(closer, pos.owner);
+        welfare.applyTrade(closer, pnl);
+        this.syncWelfare(client.sessionId);
+        this.rescueCheck(client);
+      }
     });
 
     this.onMessage('resetPaper', (client) => {
       if (!this.proSet.has(client.sessionId)) return;
       this.state.balance = START_BALANCE;
       this.state.positions.splice(0, this.state.positions.length);
+      // Sổ cá nhân của người reset: số dư + contributions cùng về mức khởi
+      // điểm 500 (PnL về 0) và ghi log 'reset' — reset KHÔNG qua cơ chế hồi
+      // vốn, để nút reset không thành đường vòng lách luật 1 lần/ngày.
+      const username = this.sessionUser.get(client.sessionId);
+      if (username) {
+        welfare.ensure(username, this.state.players.get(client.sessionId)?.name);
+        welfare.reset(username);
+        this.syncWelfare(client.sessionId);
+      }
+    });
+
+    // --- Khu dâng hương: server kiểm khoảng cách + cooldown 15s/người ---
+    // Hợp lệ -> broadcast cho cả phòng (mọi client chạy khói burst + avatar
+    // người dâng cúi chào). Không hợp lệ -> 'incense:denied' riêng cho
+    // người gửi để client hủy cutscene + hiện thời gian chờ còn lại.
+    this.onMessage('incense:offer', (client) => {
+      const p = this.state.players.get(client.sessionId);
+      const username = this.sessionUser.get(client.sessionId);
+      if (!p || !username) return;
+      const d = Math.hypot(p.x - INCENSE.x, p.z - INCENSE.z);
+      if (d > 3.4) return client.send('incense:denied', { remainMs: 0, reason: 'far' });
+      const now = Date.now();
+      const remain = INCENSE_COOLDOWN_MS - (now - (this.incenseLast.get(username) || 0));
+      if (remain > 0) return client.send('incense:denied', { remainMs: remain, reason: 'cooldown' });
+      this.incenseLast.set(username, now);
+      this.broadcast('incense:event', { sessionId: client.sessionId, displayName: p.name });
+    });
+
+    // --- Panel trợ cấp xã hội: phải đứng gần quầy (server tự kiểm tra) ---
+    // Trả riêng cho người hỏi: số dư/PnL của họ + bảng PnL toàn sảnh + nhật
+    // ký sự kiện gần nhất (sổ welfare.js).
+    this.onMessage('welfare:get', (client) => {
+      const p = this.state.players.get(client.sessionId);
+      const username = this.sessionUser.get(client.sessionId);
+      if (!p || !username) return;
+      const d = Math.hypot(p.x - WELFARE.x, p.z - WELFARE.z);
+      if (d > 3.6) return;
+      const a = welfare.ensure(username, p.name);
+      client.send('welfare:data', {
+        me: {
+          balance: a.balance,
+          pnl: welfare.pnlOf(a),
+          rescuedToday: a.lastRescueDay === welfare.dayKeyVN(),
+        },
+        board: welfare.board(),
+        log: welfare.recentLog(20),
+      });
     });
 
     // Chat sảnh: tên + role lấy TỪ STATE của người gửi (không tin client tự
@@ -235,6 +301,28 @@ class HallRoom extends Room {
     this.onMessage('npc:end', (client) => this.may.end(client.sessionId));
   }
 
+  // Đồng bộ PnL cá nhân (sổ welfare) lên state người chơi để client vẽ
+  // cạnh tên trên nhãn nổi.
+  syncWelfare(sessionId) {
+    const username = this.sessionUser.get(sessionId);
+    const p = this.state.players.get(sessionId);
+    if (!username || !p) return;
+    const a = welfare.get(username);
+    if (a) p.pnl = welfare.pnlOf(a);
+  }
+
+  // Kiểm tra hồi vốn trợ cấp cho 1 client: đủ điều kiện thì sổ tự cấp về
+  // 500, đồng bộ lại PnL và báo riêng cho người chơi đó ('welfare:notify').
+  rescueCheck(client) {
+    const username = this.sessionUser.get(client.sessionId);
+    if (!username) return false;
+    const r = welfare.checkRescue(username);
+    if (!r) return false;
+    this.syncWelfare(client.sessionId);
+    try { client.send('welfare:notify', { balance: r.balance }); } catch { /* client đã rời */ }
+    return true;
+  }
+
   // Bắt buộc đăng nhập: client phải gửi options.token lấy từ POST /login.
   // Token sai/thiếu -> từ chối join. Giá trị trả về thành client.auth.
   // Chống trùng: username đã online (hoặc đang giữ chỗ sau onAuth) -> từ chối.
@@ -259,11 +347,19 @@ class HallRoom extends Room {
     p.name = acc ? acc.displayName : 'Khách';
     p.role = acc ? acc.role : 'member';
     p.x = 0; p.y = 0; p.z = 8; p.rotY = 0; p.anim = 'idle'; p.sitId = ''; // spawn như bản Single: giữa sảnh, quay mặt về sân khấu
+    p.pnl = 0;
     this.state.players.set(client.sessionId, p);
+    let loginRescue = null;
     if (acc) {
       this.pendingUsers.delete(acc.username);
       accounts.markOnline(acc.username);
       this.sessionUser.set(client.sessionId, acc.username);
+      // Sổ trợ cấp: lần đầu -> cấp 500 khởi điểm. Kiểm tra hồi vốn NGAY khi
+      // đăng nhập: số dư đang < $10 và hôm nay chưa cấp -> cấp luôn.
+      const wa = welfare.ensure(acc.username, acc.displayName);
+      p.pnl = welfare.pnlOf(wa);
+      loginRescue = welfare.checkRescue(acc.username);
+      if (loginRescue) p.pnl = welfare.pnlOf(welfare.get(acc.username));
     }
     if (this.feed.ready) client.send('candles', { candles: this.feed.snapshot(), status: this.feed.status });
     // Gửi trễ 150ms: colyseus.js bỏ qua message tới trước khi client kịp
@@ -272,6 +368,7 @@ class HallRoom extends Room {
       try {
         client.send('chatHistory', { messages: this.chatLog });
         client.send('npc:status', this.may.status());
+        if (loginRescue) client.send('welfare:notify', { balance: loginRescue.balance });
       } catch { /* client đã rời */ }
     }, 150);
     console.log(`[hall] ${p.name} (${p.role}) vào sảnh (${this.clients.length}/20)`);

@@ -39,6 +39,16 @@ const CLOSET = { x: -17.55, z: -13.8, doorX: -17.55, doorZ: -13.8 };
 // này; server dùng để kiểm tra khoảng cách khi mở phiên trò chuyện.
 const MAY = { x: -17.55, z: 10.4 };
 
+// Khu DÂNG HƯƠNG: lư hương lớn đặt giữa tường trước (z≈16.6), ngay dưới bức
+// tranh lớn, trên trục thảm đỏ — góc yên tĩnh gần lối vào sảnh. Server dùng
+// điểm này để kiểm tra khoảng cách + cooldown khi nhận 'incense:offer'.
+const INCENSE = { x: 0, z: 16.6 };
+
+// Nhân viên TRỢ CẤP XÃ HỘI: đứng sau bàn quầy nhỏ ở tường trước, đoạn đông
+// (x=5.2, khác phía quầy cafe của Mây). Tĩnh như Mây, không chat — chỉ mở
+// panel trợ cấp. Server kiểm tra khoảng cách khi nhận 'welfare:get'.
+const WELFARE = { x: 5.2, z: 17.62 };
+
 // 3 bàn ăn tròn khu cà phê (phía tây) — bản Single.
 const DINING_TABLES = [
   { x: -14, z: 5.2 },
@@ -148,6 +158,6 @@ const FLOOR_ZONES = [
 ];
 
 module.exports = {
-  HALL, CLOSET, MAY, STOOLS, WINDOW_SPOTS, PLANT_SPOTS, TABLE_SPOTS, DINING_SPOTS,
+  HALL, CLOSET, MAY, INCENSE, WELFARE, STOOLS, WINDOW_SPOTS, PLANT_SPOTS, TABLE_SPOTS, DINING_SPOTS,
   CHAIR_SPOTS, STOOL_SPOTS, FLOOR_ZONES, floorYAt: groundHeight,
 };

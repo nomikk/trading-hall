@@ -921,15 +921,54 @@ function drawChart(sym, candles, price, positions) {
 }
 
 /* ============ Avatar (port AVATAR_STANDARD + đồng phục NPC của bản Single) ============ */
+// Nhãn tên NGƯỜI CHƠI kèm PnL cá nhân (sổ trợ cấp xã hội phía server): tên vẽ
+// bằng màu hiện tại (admin đỏ, thường trắng), ngay sau là "(+$x)" XANH LÁ khi
+// lãi / "(-$x)" ĐỎ khi lỗ / "($0)" xám. Canvas CHỈ vẽ lại khi giá trị PnL làm
+// tròn thay đổi (setPnl tự kiểm tra) — không tốn GPU mỗi khung hình.
+function makePlayerTag(name, nameColor) {
+  const c = document.createElement('canvas');
+  c.width = 640; c.height = 128;
+  const g = c.getContext('2d');
+  const tex = new THREE.CanvasTexture(c);
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
+  sp.scale.set(3.2, 0.64, 1);
+  const ctl = {
+    sprite: sp, pnlShown: null,
+    setPnl(pnl) {
+      const v = Math.round(pnl || 0);
+      if (v === this.pnlShown) return;
+      this.pnlShown = v;
+      g.clearRect(0, 0, 640, 128);
+      const pnlText = v > 0 ? `(+$${v})` : v < 0 ? `(-$${-v})` : '($0)';
+      const pnlColor = v > 0 ? '#0ecb81' : v < 0 ? '#f6465d' : '#9a927f';
+      g.font = "700 42px 'Avenir Next','Trebuchet MS',system-ui,sans-serif";
+      const nameW = g.measureText(name).width;
+      const pnlW = g.measureText(' ' + pnlText).width;
+      const total = nameW + pnlW;
+      const pillW = Math.min(624, total + 58);
+      g.fillStyle = 'rgba(11,15,22,0.72)';
+      g.beginPath(); g.roundRect((640 - pillW) / 2, 28, pillW, 68, 34); g.fill();
+      g.textAlign = 'left'; g.textBaseline = 'middle';
+      let x = 320 - total / 2;
+      g.fillStyle = nameColor; g.fillText(name, x, 63);
+      g.fillStyle = pnlColor; g.fillText(' ' + pnlText, x + nameW, 63);
+      tex.needsUpdate = true;
+    },
+  };
+  ctl.setPnl(0);
+  return ctl;
+}
+
 // Model quay mặt về -z khi rotation.y = 0 (mũ có vành phía -z).
-function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor = null, barista = false }) {
+function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor = null, barista = false, suit = false, playerTag = false }) {
   const g = new THREE.Group();
   const skin = mat(AV.colors.skin, 0.6);
-  // Pha chế (Mây): áo kem + tạp dề nâu của quầy cafe; nhân viên: áo navy trầm.
-  const shirt = barista ? mat(0xf0e6d2, 0.9) : (uniform ? mat(0x2f4256, 0.85) : mat(AV.colors.shirt, 0.9));
-  const pants = barista ? mat(0x4c463c, 0.9) : (uniform ? mat(0x33322e, 0.9) : mat(AV.colors.pants, 0.9));
-  const capM = barista ? mat(0x74513a, 0.65) : (uniform ? mat(0xb07f2a, 0.6) : mat(AV.colors.cap, 0.65));
-  const shoeM = uniform ? mat(0x2c2119, 0.6) : mat(AV.colors.shoes, 0.6);
+  // Pha chế (Mây): áo kem + tạp dề nâu của quầy cafe; nhân viên: áo navy trầm;
+  // trợ cấp xã hội: VEST ĐEN + quần đen + mũ đen.
+  const shirt = suit ? mat(0x17181c, 0.8) : (barista ? mat(0xf0e6d2, 0.9) : (uniform ? mat(0x2f4256, 0.85) : mat(AV.colors.shirt, 0.9)));
+  const pants = suit ? mat(0x1d1d21, 0.9) : (barista ? mat(0x4c463c, 0.9) : (uniform ? mat(0x33322e, 0.9) : mat(AV.colors.pants, 0.9)));
+  const capM = suit ? mat(0x14151a, 0.6) : (barista ? mat(0x74513a, 0.65) : (uniform ? mat(0xb07f2a, 0.6) : mat(AV.colors.cap, 0.65)));
+  const shoeM = suit ? mat(0x101114, 0.5) : (uniform ? mat(0x2c2119, 0.6) : mat(AV.colors.shoes, 0.6));
   const legL = new THREE.Mesh(new THREE.BoxGeometry(0.24, AV.legHeight, 0.26), pants);
   legL.position.set(-0.16, AV.legHeight / 2, 0);
   const legR = legL.clone();
@@ -958,6 +997,16 @@ function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor =
     );
     apron.position.set(0, AV.bodyY - 0.07, 0);
   }
+  let suitParts = null;
+  if (suit) {
+    // Sơ mi trắng + cà vạt đỏ sẫm TÔ lên mặt trước thân vest đen (cùng kỹ
+    // thuật mảng phẳng sát thân như bảng tên của nhân viên).
+    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.44, 0.03), mat(0xf4f1ea, 0.7));
+    chest.position.set(0, AV.bodyY + 0.1, -AV.bodyRadius - 0.005);
+    const tie = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.34, 0.04), mat(0x7c2438, 0.6));
+    tie.position.set(0, AV.bodyY + 0.06, -AV.bodyRadius - 0.015);
+    suitParts = [chest, tie];
+  }
   const armL = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.42, 4, 8), shirt);
   armL.position.set(-0.5, AV.bodyY + 0.03, 0);
   armL.rotation.z = AV.armAngle; // A-Pose
@@ -977,8 +1026,16 @@ function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor =
   const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.34, 0.05, 14), capM);
   brim.position.set(0, AV.headY + 0.12, -0.22);
   // Màu nhãn tên: NPC vàng đồng (như cũ), admin ĐỎ tươi, member trắng.
-  const tag = makeTextSprite(String(name || '').slice(0, 16), npc ? '#f2b33d' : (nameColor || '#ffffff'));
-  if (npc) tag.scale.set(1.9, 0.48, 1);
+  // Người chơi dùng nhãn kèm PnL (makePlayerTag); NPC dùng nhãn thường.
+  let pnlTag = null;
+  let tag;
+  if (playerTag) {
+    pnlTag = makePlayerTag(String(name || '').slice(0, 16), nameColor || '#ffffff');
+    tag = pnlTag.sprite;
+  } else {
+    tag = makeTextSprite(String(name || '').slice(0, 16), npc ? '#f2b33d' : (nameColor || '#ffffff'));
+    if (npc) tag.scale.set(1.9, 0.48, 1);
+  }
   tag.position.y = 2.45;
   const blob = new THREE.Mesh(
     new THREE.PlaneGeometry(1.5, 1.5),
@@ -989,6 +1046,7 @@ function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor =
   g.add(legL, legR, body, armL, armR, head, cap, brim, tag, blob);
   if (apron) g.add(apron);
   if (badge) g.add(badge);
+  if (suitParts) for (const part of suitParts) g.add(part);
 
   // Dụng cụ NPC (ẩn/hiện theo tool server gửi): cây lau cầm trước người;
   // khăn + gạt kính + bình tưới gắn tay phải. Tên tool phía server:
@@ -1040,7 +1098,7 @@ function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor =
   g.scale.setScalar(scale);
   scene.add(g);
   const av = {
-    group: g, legL, legR, armL, armR, body, head, cap, brim, blob, toolObjs, drops, tool: 'none',
+    group: g, legL, legR, armL, armR, body, head, cap, brim, blob, toolObjs, drops, tool: 'none', pnlTag,
     setTool(tool) {
       const key = tool === 'watering' ? 'can' : tool;
       this.tool = key || 'none';
@@ -1157,6 +1215,212 @@ mayBusyTag.visible = false;
 mayAv.group.add(mayBusyTag);
 contact(MAY_POS.x, MAY_POS.z, 1.6, 1.6);
 
+/* ============ Khu DÂNG HƯƠNG (tường trước, dưới bức tranh lớn) ============ */
+// Lư hương lớn bằng đồng tối trên bệ đá + mặt gỗ, cắm sẵn mấy que hương đang
+// cháy. Vị trí PHẢI khớp INCENSE trong server/layout.js (server kiểm khoảng
+// cách + cooldown 15s). Khói: THREE.Points + ShaderMaterial tự viết, trần 56
+// hạt vòng lặp (bốc lên, xoáy nhẹ, mờ dần) — cập nhật trên CPU mỗi khung
+// hình, tạm dừng khi tab ẩn; dâng hương thì khói bùng mạnh vài giây (burst).
+const INCENSE_POS = { x: 0, z: 16.6 };
+let incenseNewStick = null;
+{
+  const grp = new THREE.Group();
+  grp.position.set(INCENSE_POS.x, 0, INCENSE_POS.z);
+  box(1.7, 0.42, 1.7, mat(0x6f6a60, 0.9), 0, 0.21, 0, grp);            // bệ đá xám
+  box(1.95, 0.12, 1.95, mat(0x5d4630, 0.8), 0, 0.48, 0, grp);          // mặt gỗ sẫm
+  const bronze = new THREE.MeshStandardMaterial({ color: 0x4a3a24, roughness: 0.42, metalness: 0.78 });
+  const profile = [
+    [0.02, 0.0], [0.3, 0.0], [0.35, 0.05], [0.5, 0.17], [0.58, 0.37],
+    [0.56, 0.56], [0.47, 0.69], [0.44, 0.75], [0.49, 0.81],
+  ].map(([px, py]) => new THREE.Vector2(px, py));
+  const urn = new THREE.Mesh(new THREE.LatheGeometry(profile, 22), bronze);
+  urn.position.y = 0.56;
+  grp.add(urn);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.47, 0.035, 8, 22), bronze);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = 1.37;
+  grp.add(rim);
+  for (const sx of [-1, 1]) { // 2 quai hai bên thân
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.03, 8, 16, Math.PI), bronze);
+    handle.position.set(sx * 0.56, 1.06, 0);
+    grp.add(handle);
+  }
+  for (let f = 0; f < 3; f++) { // 3 chân ngắn dưới đáy lư
+    const a = (f / 3) * Math.PI * 2 + 0.5;
+    cyl(0.05, 0.065, 0.14, bronze, Math.cos(a) * 0.3, 0.6, Math.sin(a) * 0.3, grp, 8);
+  }
+  const ash = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20), mat(0x9a927f, 1));
+  ash.rotation.x = -Math.PI / 2;
+  ash.position.y = 1.33;
+  grp.add(ash);
+  const stickMat = mat(0x8a4a2a, 0.8);
+  const emberMat = new THREE.MeshStandardMaterial({ color: 0xff6a33, emissive: 0xff4a1a, emissiveIntensity: 2.4, roughness: 0.5 });
+  const addStick = (sx, sz, tiltX, tiltZ, h = 0.55) => {
+    const st = new THREE.Group();
+    st.position.set(sx, 1.32, sz);
+    st.rotation.set(tiltX, 0, tiltZ);
+    const rod = cyl(0.011, 0.011, h, stickMat, 0, h / 2, 0, st, 6);
+    void rod;
+    const ember = new THREE.Mesh(new THREE.SphereGeometry(0.021, 8, 6), emberMat);
+    ember.position.y = h;
+    st.add(ember);
+    grp.add(st);
+    return st;
+  };
+  addStick(-0.14, 0.05, 0.1, 0.06);
+  addStick(0.1, -0.12, -0.07, 0.11);
+  addStick(0.02, 0.16, 0.13, -0.05);
+  addStick(-0.05, -0.04, 0.03, -0.12, 0.48);
+  addStick(0.17, 0.1, -0.11, -0.08, 0.5);
+  // Que hương MỚI: ẩn sẵn, chỉ hiện khi có người dâng hương (server broadcast).
+  incenseNewStick = addStick(0.04, 0.02, 0.05, 0.03, 0.6);
+  incenseNewStick.visible = false;
+  scene.add(grp);
+  contact(INCENSE_POS.x, INCENSE_POS.z, 2.7, 2.7);
+}
+// --- Khói hương ---
+const SMOKE_N = 56;
+const smokeState = { burst: 0, parts: [] };
+let smokePoints = null, smokePos = null, smokeScale = null, smokeAlpha = null;
+{
+  const sc = document.createElement('canvas');
+  sc.width = 64; sc.height = 64;
+  const sg = sc.getContext('2d');
+  const grad = sg.createRadialGradient(32, 32, 2, 32, 32, 30);
+  grad.addColorStop(0, 'rgba(255,255,255,0.85)');
+  grad.addColorStop(0.55, 'rgba(255,255,255,0.38)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  sg.fillStyle = grad; sg.fillRect(0, 0, 64, 64);
+  const smokeTex = new THREE.CanvasTexture(sc);
+  smokePos = new Float32Array(SMOKE_N * 3);
+  smokeScale = new Float32Array(SMOKE_N);
+  smokeAlpha = new Float32Array(SMOKE_N);
+  for (let i = 0; i < SMOKE_N; i++) {
+    smokeState.parts.push({
+      age: Math.random(), life: 3.4 + Math.random() * 1.8,
+      r: Math.random() * 0.16, phase: Math.random() * Math.PI * 2,
+      sway: 0.7 + Math.random() * 0.7,
+    });
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(smokePos, 3));
+  geo.setAttribute('aScale', new THREE.BufferAttribute(smokeScale, 1));
+  geo.setAttribute('aAlpha', new THREE.BufferAttribute(smokeAlpha, 1));
+  const smokeMat = new THREE.ShaderMaterial({
+    uniforms: { map: { value: smokeTex } },
+    transparent: true, depthWrite: false,
+    vertexShader: `
+      attribute float aScale; attribute float aAlpha; varying float vA;
+      void main() {
+        vA = aAlpha;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aScale * (240.0 / -mv.z);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform sampler2D map; varying float vA;
+      void main() {
+        vec4 tx = texture2D(map, gl_PointCoord);
+        gl_FragColor = vec4(vec3(0.92, 0.9, 0.86), tx.a * vA);
+      }`,
+  });
+  smokePoints = new THREE.Points(geo, smokeMat);
+  smokePoints.position.set(INCENSE_POS.x, 1.5, INCENSE_POS.z);
+  smokePoints.frustumCulled = false;
+  scene.add(smokePoints);
+}
+function updateSmoke(dt) {
+  smokeState.burst = Math.max(0, smokeState.burst - dt / 4.5);
+  const b = smokeState.burst;
+  for (let i = 0; i < SMOKE_N; i++) {
+    const p = smokeState.parts[i];
+    p.age += (dt / p.life) * (1 + b * 1.3);
+    if (p.age > 1) { p.age = 0; p.phase = Math.random() * Math.PI * 2; }
+    const a = p.age;
+    const spread = 0.25 + a * 0.85;
+    smokePos[i * 3] = Math.cos(p.phase) * p.r + Math.sin(a * 4.2 * p.sway + p.phase) * 0.14 * spread + a * 0.35; // khói ngả nhẹ về phía sảnh
+    smokePos[i * 3 + 1] = a * (2.1 + b * 0.7);
+    smokePos[i * 3 + 2] = Math.sin(p.phase) * p.r + Math.cos(a * 3.6 * p.sway + p.phase) * 0.14 * spread;
+    smokeScale[i] = (14 + a * 46) * (1 + b * 0.45);
+    smokeAlpha[i] = Math.sin(Math.PI * a) * (0.16 + b * 0.13);
+  }
+  smokePoints.geometry.attributes.position.needsUpdate = true;
+  smokePoints.geometry.attributes.aScale.needsUpdate = true;
+  smokePoints.geometry.attributes.aAlpha.needsUpdate = true;
+}
+// Cúi chào khi dâng hương: nghiêng các bộ phận thân trên quanh trục hông
+// (y=0.8). Base transform được chụp lại mỗi khi bắt đầu cúi (avatar đang
+// đứng yên nên base ổn định); pose* chạy TRƯỚC trong cùng khung hình nên
+// không có tích lũy sai lệch. a = 0 -> khôi phục đúng base.
+function captureBowBase(av) {
+  av._bowParts = [av.body, av.head, av.cap, av.brim, av.armL, av.armR]
+    .map((m) => ({ m, y: m.position.y, z: m.position.z, rx: m.rotation.x }));
+}
+function setBow(av, a) {
+  if (!av._bowParts) captureBowBase(av);
+  const PIV = 0.8, c = Math.cos(a), s = Math.sin(a);
+  for (const p of av._bowParts) {
+    const y = p.y - PIV;
+    p.m.position.y = PIV + y * c - p.z * s;
+    p.m.position.z = y * s + p.z * c;
+    p.m.rotation.x = p.rx + a;
+  }
+}
+const bows = new Map(); // 'me' | sessionId -> mốc bắt đầu (ms) — 3 nhịp cúi
+function applyBow(av, key, nowMs) {
+  const start = bows.get(key);
+  if (start === undefined) {
+    if (av._bowOn) { setBow(av, 0); av._bowOn = false; }
+    return;
+  }
+  const el = (nowMs - start) / 1000;
+  if (el > 3.3) { bows.delete(key); setBow(av, 0); av._bowOn = false; return; }
+  if (!av._bowOn) { captureBowBase(av); av._bowOn = true; }
+  const cyc = el / 1.05, idx = Math.floor(cyc), frac = cyc - idx;
+  setBow(av, idx < 3 ? 0.3 * Math.sin(Math.PI * Math.min(1, frac * 1.2)) : 0);
+}
+
+/* ============ Nhân viên TRỢ CẤP XÃ HỘI (tĩnh, vest đen, tường trước đông) ============ */
+// Đứng sau bàn quầy nhỏ có bảng hiệu, quay mặt ra sảnh (-z). Vị trí PHẢI
+// khớp WELFARE trong server/layout.js (server kiểm khoảng cách khi panel
+// xin dữ liệu). NPC này KHÔNG chat — bấm E chỉ mở panel trợ cấp.
+const WELFARE_POS = { x: 5.2, z: 17.62 };
+const welfareAv = makeAvatar({ name: 'Trợ cấp xã hội', npc: true, suit: true });
+welfareAv.group.position.set(WELFARE_POS.x, 0, WELFARE_POS.z);
+welfareAv.group.rotation.y = 0; // mặt model là -z: đứng ở tường nam quay ra sảnh
+{
+  const desk = new THREE.Group();
+  box(1.9, 1.02, 0.7, gradMat(COL.walnutTop, COL.walnutBottom, 0.8), WELFARE_POS.x, 0.51, 17.15, desk);
+  box(2.05, 0.08, 0.85, mat(0xa8825a, 0.65), WELFARE_POS.x, 1.06, 17.15, desk);
+  const signCanvas = document.createElement('canvas');
+  signCanvas.width = 640; signCanvas.height = 112;
+  const sctx = signCanvas.getContext('2d');
+  sctx.fillStyle = '#241a10'; sctx.fillRect(0, 0, 640, 112);
+  sctx.strokeStyle = '#f2b33d'; sctx.lineWidth = 5; sctx.strokeRect(6, 6, 628, 100);
+  sctx.fillStyle = '#f4f1ea'; sctx.font = "700 44px 'Avenir Next','Trebuchet MS',system-ui,sans-serif";
+  sctx.textAlign = 'center'; sctx.textBaseline = 'middle';
+  sctx.fillText('TRỢ CẤP XÃ HỘI', 320, 58);
+  const signTex = new THREE.CanvasTexture(signCanvas);
+  signTex.encoding = THREE.sRGBEncoding;
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.32), new THREE.MeshBasicMaterial({ map: signTex }));
+  sign.position.set(WELFARE_POS.x, 0.66, 17.15 - 0.36);
+  sign.rotation.y = Math.PI; // mặt trước quầy hướng ra sảnh (-z)
+  desk.add(sign);
+  scene.add(desk);
+  contact(WELFARE_POS.x, 17.15, 2.6, 1.7);
+  contact(WELFARE_POS.x, WELFARE_POS.z, 1.6, 1.2);
+}
+
+/* ============ Toast thông báo ngắn ============ */
+let toastTimer = null;
+function showToast(text) {
+  const el = document.getElementById('toast');
+  el.textContent = text;
+  el.style.display = 'block';
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3400);
+}
+
 /* ============ Đăng nhập + kết nối Colyseus ============ */
 // Phải đăng nhập mới vào được sảnh: POST /login lấy token, join phòng kèm
 // token — server kiểm tra ở onAuth và lấy tên/role TỪ TÀI KHOẢN.
@@ -1185,6 +1449,8 @@ function showLogin(msg) {
   chatPanel.style.display = 'none';
   npcPanel.style.display = 'none';
   npcPanelOpen = false;
+  welfareOverlay.style.display = 'none';
+  welfareOpen = false;
   myMaySession = false;
   mayAwaySent = false;
   statusEl.textContent = '🔒 Chưa đăng nhập';
@@ -1296,7 +1562,7 @@ async function connect() {
     feedbackBtn.style.display = 'block';
     chatOpenBtn.style.display = 'flex';
     if (!me) {
-      me = { av: makeAvatar({ name: myName, nameColor: myRole === 'admin' ? '#ff3b30' : undefined }) };
+      me = { av: makeAvatar({ name: myName, nameColor: myRole === 'admin' ? '#ff3b30' : undefined, playerTag: true }) };
       me.av.group.position.set(state.pos.x, state.pos.y, state.pos.z);
     }
     room.onMessage('candles', (msg) => {
@@ -1319,6 +1585,12 @@ async function connect() {
       if (!msg) return;
       if (msg.code === 'busy') { mayBusyOther = true; mayBusyTag.visible = true; }
       if (msg.code === 'no-session' && npcPanelOpen) { myMaySession = false; setNpcWaiting(false); }
+    });
+    room.onMessage('incense:denied', onIncenseDenied);
+    room.onMessage('incense:event', onIncenseEvent);
+    room.onMessage('welfare:data', renderWelfare);
+    room.onMessage('welfare:notify', () => {
+      showToast('🤝 Trợ cấp xã hội: số dư dưới $10 — đã cấp lại $500');
     });
     room.onLeave(() => { statusEl.textContent = '🔴 Mất kết nối — tải lại trang để vào lại'; });
   } catch (e) {
@@ -1419,6 +1691,8 @@ const INTERACTABLES = [
   { type: 'shelf', x: 14.6, z: 16.9, label: '📚 E · Xem kệ sách' },
   { type: 'closet', x: -17.55, z: -13.8, label: '🧰 E · Kho dụng cụ' },
   { type: 'may', x: MAY_POS.x, z: MAY_POS.z, label: '💬 E · Nói chuyện với Mây' },
+  { type: 'incense', x: INCENSE_POS.x, z: INCENSE_POS.z, label: '🪔 E · Dâng hương' },
+  { type: 'welfare', x: WELFARE_POS.x, z: 16.7, label: '🤝 E · Trợ cấp xã hội' },
 ];
 function nearestInteractable() {
   if (state.sitting) return { type: 'stand', label: '🚶 E · Đứng dậy' };
@@ -1442,26 +1716,51 @@ const BOOKS = [
     title: 'Lý Thuyết Sóng Elliott', sub: 'Nguyên lý sóng · Fibonacci',
     desc: 'Đếm sóng đẩy 1-2-3-4-5 và sóng điều chỉnh A-B-C — khung lý thuyết cho mọi nhịp hồi của vàng.',
     glyph: '∿∿∿', bg: 'linear-gradient(160deg,#2e3d49,#46586a 55%,#1f2b36)', ink: '#eaf3ff', accent: '#c8d6df',
+    pages: [
+      'Sóng 1 là sóng ngại ngùng: mới nhú lên đã sợ, ai cũng bảo "chắc nhịp hồi thôi". Sóng 3 thì khác — sóng 3 là sóng cả sảnh đứng dậy vỗ tay, và cũng là sóng khiến người đứng ngoài tiếc nhất.',
+      'Sóng 5 là sóng của sự tự tin thái quá: tin tức tốt nhất, đông người nhất, và thường là lúc nên lặng lẽ tính đường lui. Đếm sóng sai một nhịp không đáng sợ; đáng sợ là đếm sai mà còn tăng khối lượng.',
+      'Sóng điều chỉnh A-B-C dạy ta một điều giản dị: sau cơn say luôn có cơn tỉnh. Giá hồi không phải để tiếc, mà để người kiên nhẫn mua rẻ hơn người vội vàng. Ai cũng đếm được sóng sau khi sóng đã qua — nghề này trả tiền cho người đếm trước, dù chỉ đúng hơn sai một chút.',
+    ],
   },
   {
     title: 'Cửu Âm Chân Kinh', sub: 'Bí kíp võ học thượng thừa',
     desc: 'Tổng cương võ học thiên hạ: muốn thắng thị trường, trước hết phải thắng chính mình.',
     glyph: '九陰真經', bg: 'linear-gradient(160deg,#2b0f14,#571d24 55%,#1c090c)', ink: '#f7e3b0', accent: '#e8b64c',
+    pages: [
+      'Tổng cương chỉ có một câu: muốn thắng thị trường, trước hết phải thắng chính mình. Kẻ thù mạnh nhất không ngồi ở phía bên kia lệnh — kẻ thù ngồi ngay sau màn hình, tay đặt sẵn trên nút vào lệnh.',
+      'Cửu âm có chiêu "điểm huyệt": thị trường đứng yên bất động trước tin lớn chính là lúc bị điểm huyệt. Cao thủ thật sự biết đứng ngoài chờ huyệt tự giải, chứ không lao vào cấu véo một cơ thể đang tê liệt.',
+      'Luyện võ kỵ nhất là tẩu hỏa nhập ma: thua ba lệnh liên tiếp mà đòi gỡ bằng một lệnh gấp đôi, đó là tẩu hỏa. Bí kíp dạy: đóng sổ, đi pha trà, quay lại khi tâm còn tĩnh. Võ công cao đến đâu cũng không bằng một cái đầu lạnh.',
+    ],
   },
   {
     title: 'Tử Vi Đoán Vận Mệnh', sub: 'Lá số · cung mệnh · vận hạn',
     desc: 'An sao, lập lá số, đoán vận mệnh — hôm nay cung Tài Bạch sáng hay tối, hợp long hay short?',
     glyph: '✦ ✧ ✦', bg: 'linear-gradient(160deg,#38202f,#57324a 55%,#241019)', ink: '#efe6ff', accent: '#d9a8c6',
+    pages: [
+      'Vận mệnh nằm trong bàn tay của bạn, trời đất cũng không can thiệp được. Lá số chỉ cho biết hôm nay trời nắng hay mưa — còn ra đường hay ở nhà, cầm ô hay đội nón, là việc của bạn.',
+      'Cung Tài Bạch hôm nay có sao sáng chiếu: hợp với người biết giữ tiền hơn là người biết kiếm tiền. Người giữ được tiền qua ngày sao xấu, tự khắc sẽ giàu vào ngày sao tốt.',
+      'Vận hạn không đáng sợ bằng vận "gỡ": hạn đến thì ngồi yên là qua, còn cố gỡ thì hạn nối hạn. Thầy dặn: ngày nào lá số bảo "không nên xuất hành", hãy nghe theo — thị trường mai vẫn còn đó, vốn thì chưa chắc.',
+    ],
   },
   {
     title: 'Ichimoku Toàn Tập', sub: 'Mây Kumo · Tenkan · Kijun',
     desc: 'Nhìn xuyên mây Kumo để thấy xu hướng, hỗ trợ và kháng cự trong một cái liếc mắt.',
     glyph: '雲', bg: 'linear-gradient(160deg,#0d3f3a,#14665c 55%,#082a27)', ink: '#e2fff8', accent: '#5fe3c8',
+    pages: [
+      'Giá nằm trên mây thì trời quang, giá nằm dưới mây thì trời âm u, còn giá nằm TRONG mây thì tốt nhất là đi pha cà phê. Vào lệnh giữa đám mây mù là cách nhanh nhất để lạc đường.',
+      'Tenkan và Kijun như hai anh em: anh nhanh, em chậm. Anh cắt lên em thì nhà có tin vui, anh cắt xuống em thì nên kiểm tra lại ví tiền. Nhưng hai anh em cãi nhau trong mây thì đừng can — kệ họ.',
+      'Mây dày thì đỡ giá khỏe, mây mỏng thì giá xuyên như không. Có điều mây là chuyện của quá khứ chiếu về tương lai: nó cho biết chỗ nào từng đông người, chứ không hứa hẹn ngày mai ai sẽ đến.',
+    ],
   },
   {
     title: 'Kinh Dịch Luận Thị Trường', sub: '64 quẻ soi chu kỳ giá',
     desc: 'Quẻ biến theo thời, thị trường cũng vậy: thịnh cực tất suy, bĩ cực thái lai — thuận thế mà đi.',
     glyph: '☰ ☱ ☲', bg: 'linear-gradient(160deg,#4a3208,#7a5514 55%,#2e1f04)', ink: '#fdf3d0', accent: '#f2cd6b',
+    pages: [
+      'Quẻ Càn dạy: rồng bay lên trời cũng có lúc phải hối hận vì bay quá cao. Giá tăng mãi không phải để đuổi theo, mà để người cầm hàng mỉm cười chốt lời trước khi rồng ngoái đầu.',
+      'Bĩ cực thái lai: đáy sâu nhất thường sinh ra nhịp hồi đẹp nhất, như đêm dài nhất báo hiệu ngày sắp sáng. Nhưng bắt đáy bằng cả tài khoản là nhầm quẻ: quẻ nói thời vận đổi chiều, không nói chính xác giờ nào.',
+      'Quẻ Khiêm là quẻ duy nhất mà cả sáu hào đều tốt: người khiêm tốn trước thị trường thì thị trường nhường đường. Đặt cắt lỗ chính là một lễ khiêm tốn — cúi đầu nhỏ để khỏi phải quỳ gối to.',
+    ],
   },
 ];
 const shelfOverlay = document.getElementById('shelf-overlay');
@@ -1496,20 +1795,100 @@ function renderBookFan() {
     inner.className = 'book-in';
     inner.append(glyph, name, sub, rule, foot);
     btn.appendChild(inner);
-    btn.addEventListener('click', () => { selBook = i; renderBookFan(); });
+    // Bấm vào một cuốn -> mở hẳn cuốn sách ra đọc (màn hình sách mở 2 trang).
+    btn.addEventListener('click', () => { selBook = i; openReader(i); });
     fan.appendChild(btn);
   });
-  const b = BOOKS[selBook];
-  const detail = document.getElementById('book-detail');
-  detail.innerHTML = '';
-  const dt = document.createElement('p');
-  dt.className = 'book-detail-title'; dt.style.color = b.accent; dt.textContent = b.title;
-  const dd = document.createElement('p');
-  dd.className = 'book-detail-desc'; dd.textContent = b.desc;
-  detail.append(dt, dd);
 }
-function openShelf() { shelfOpen = true; renderBookFan(); shelfOverlay.style.display = 'flex'; }
-function closeShelf() { shelfOpen = false; shelfOverlay.style.display = 'none'; }
+function openShelf() { shelfOpen = true; closeReader(true); renderBookFan(); shelfOverlay.style.display = 'flex'; }
+function closeShelf() { shelfOpen = false; closeReader(true); shelfOverlay.style.display = 'none'; }
+
+/* ---- Trình đọc sách: cuốn sách mở 2 trang trong cùng overlay kệ ----
+   Trang TRÁI: bìa trong (tiêu đề/sub/glyph). Trang PHẢI: nội dung trang
+   hiện tại trong b.pages. Lật trang bằng nút ◀ ▶ hoặc phím mũi tên:
+   một lớp giấy giả xoay rotateY quanh gáy trong ~240ms rồi đổi nội dung —
+   nhẹ, không mô phỏng giấy thật. */
+const bookReader = document.getElementById('book-reader');
+const bookFan = document.getElementById('book-fan');
+const readerText = document.getElementById('reader-text');
+const readerPageno = document.getElementById('reader-pageno');
+const readerPrev = document.getElementById('reader-prev');
+const readerNext = document.getElementById('reader-next');
+const flipPageEl = document.getElementById('flip-page');
+let readerOpen = false, readerBook = 0, readerPage = 0, flipping = false;
+function renderReaderPage() {
+  const b = BOOKS[readerBook];
+  readerText.textContent = b.pages[readerPage];
+  readerPageno.textContent = `Trang ${readerPage + 1} / ${b.pages.length}`;
+  readerPrev.disabled = readerPage <= 0;
+  readerNext.disabled = readerPage >= b.pages.length - 1;
+}
+function openReader(i) {
+  readerBook = i;
+  readerPage = 0;
+  flipping = false;
+  flipPageEl.style.display = 'none';
+  const b = BOOKS[i];
+  const glyphEl = document.getElementById('reader-glyph');
+  glyphEl.textContent = b.glyph;
+  glyphEl.style.color = '#8a6b42';
+  document.getElementById('reader-title').textContent = b.title;
+  document.getElementById('reader-sub').textContent = b.sub;
+  renderReaderPage();
+  readerOpen = true;
+  bookFan.style.display = 'none';
+  bookReader.style.display = 'block';
+}
+function closeReader(silent) {
+  readerOpen = false;
+  flipping = false;
+  flipPageEl.style.display = 'none';
+  bookReader.style.display = 'none';
+  if (!silent) bookFan.style.display = 'block';
+  else bookFan.style.display = '';
+}
+function flipPage(dir) {
+  if (!readerOpen || flipping) return;
+  const np = readerPage + dir;
+  if (np < 0 || np >= BOOKS[readerBook].pages.length) return;
+  flipping = true;
+  flipPageEl.style.display = 'block';
+  if (dir > 0) {
+    // Nội dung MỚI đặt sẵn bên dưới; lớp giấy (trống) đang phủ trang phải
+    // xoay về phía gáy, để lộ trang mới.
+    readerPage = np;
+    renderReaderPage();
+    flipPageEl.style.transition = 'none';
+    flipPageEl.style.transform = 'rotateY(0deg)';
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      flipPageEl.style.transition = 'transform .24s ease-in';
+      flipPageEl.style.transform = 'rotateY(-180deg)';
+    }));
+    setTimeout(() => { flipPageEl.style.display = 'none'; flipping = false; }, 265);
+  } else {
+    // Lớp giấy từ phía gáy xoay vào, đáp xuống thành trang TRƯỚC.
+    flipPageEl.style.transition = 'none';
+    flipPageEl.style.transform = 'rotateY(-180deg)';
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      flipPageEl.style.transition = 'transform .24s ease-out';
+      flipPageEl.style.transform = 'rotateY(0deg)';
+    }));
+    setTimeout(() => {
+      readerPage = np;
+      renderReaderPage();
+      flipPageEl.style.display = 'none';
+      flipping = false;
+    }, 250);
+  }
+}
+readerPrev.addEventListener('click', () => flipPage(-1));
+readerNext.addEventListener('click', () => flipPage(1));
+document.getElementById('reader-back').addEventListener('click', () => closeReader(false));
+addEventListener('keydown', (e) => {
+  if (!readerOpen) return;
+  if (e.key === 'ArrowRight') { flipPage(1); state.keys.delete('arrowright'); }
+  else if (e.key === 'ArrowLeft') { flipPage(-1); state.keys.delete('arrowleft'); }
+});
 function openCloset() { closetOpen = true; closetOverlay.style.display = 'flex'; }
 function closeCloset() { closetOpen = false; closetOverlay.style.display = 'none'; }
 document.getElementById('shelf-close').addEventListener('click', closeShelf);
@@ -1755,6 +2134,140 @@ feedbackSend.addEventListener('click', async () => {
   }
 });
 
+/* ============ Dâng hương: cutscene phía client ============ */
+// Bấm E -> gửi 'incense:offer' và chạy cutscene NGAY (không chờ server):
+// letterbox trượt vào, camera lướt tới lư hương, nhân vật cúi chào 3 nhịp
+// (bows), ~4.6s rồi trả điều khiển. Server từ chối (xa/cooldown) mà về kịp
+// lúc mới bắt đầu (<0.9s) thì hủy cutscene + hiện dòng chờ. Khói bùng +
+// que hương mới do 'incense:event' (broadcast cả phòng) kích hoạt trễ
+// ~0.9s để khớp nhịp cúi đầu tiên.
+let cutscene = null;   // { start } — đang trong cutscene dâng hương
+let cinePos = null;    // vị trí camera điện ảnh (nội suy mềm)
+let camBlend = null;   // { from, t } — lướt camera về góc thường sau cutscene
+function startIncense() {
+  if (cutscene || !room) return;
+  room.send('incense:offer', {});
+  cutscene = { start: performance.now() };
+  bows.set('me', performance.now());
+  // Quay mặt thẳng về lư hương
+  state.yaw = Math.atan2(-(INCENSE_POS.x - state.pos.x), -(INCENSE_POS.z - state.pos.z));
+  cinePos = camera.position.clone();
+  document.getElementById('letterbox').classList.add('on');
+}
+function endCutscene() {
+  if (!cutscene) return;
+  cutscene = null;
+  document.getElementById('letterbox').classList.remove('on');
+  camBlend = { from: camera.position.clone(), t: 0 };
+}
+function onIncenseDenied(msg) {
+  if (cutscene && performance.now() - cutscene.start < 900) {
+    endCutscene();
+    bows.delete('me');
+    if (me) setBow(me.av, 0);
+    if (me) me.av._bowOn = false;
+  }
+  if (!msg) return;
+  if (msg.reason === 'far') showToast('Lại gần lư hương hơn mới dâng hương được');
+  else showToast(`Mới dâng hương xong, đợi thêm ${Math.max(1, Math.ceil((msg.remainMs || 0) / 1000))}s`);
+}
+function onIncenseEvent(msg) {
+  if (!msg) return;
+  // Người dâng (kể cả người khác) cúi chào trên máy của mọi người
+  if (room && msg.sessionId && msg.sessionId !== room.sessionId) {
+    bows.set(msg.sessionId, performance.now());
+  }
+  setTimeout(() => {
+    if (incenseNewStick) incenseNewStick.visible = true;
+    smokeState.burst = 1;
+  }, 900);
+}
+
+/* ============ Panel trợ cấp xã hội ============ */
+// Mở panel -> gửi 'welfare:get', server kiểm khoảng cách rồi trả riêng
+// 'welfare:data' (số dư của mình + bảng PnL toàn sảnh + nhật ký gần nhất).
+const welfareOverlay = document.getElementById('welfare-overlay');
+const welfareBody = document.getElementById('welfare-body');
+let welfareOpen = false;
+function openWelfare() {
+  welfareOpen = true;
+  welfareBody.innerHTML = '<p class="wf-empty">Đang tải…</p>';
+  welfareOverlay.style.display = 'flex';
+  if (room) room.send('welfare:get', {});
+}
+function closeWelfare() { welfareOpen = false; welfareOverlay.style.display = 'none'; }
+document.getElementById('welfare-close').addEventListener('click', closeWelfare);
+welfareOverlay.addEventListener('click', (e) => { if (e.target === welfareOverlay) closeWelfare(); });
+
+const wfMoney = (v) => (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const wfPnl = (v) => (v < 0 ? '-$' : '+$') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const wfPnlClass = (v) => (v > 0 ? 'wf-pnl-up' : v < 0 ? 'wf-pnl-down' : 'wf-pnl-zero');
+function wfClock(ts) {
+  const d = new Date(ts || Date.now());
+  return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+function renderWelfare(data) {
+  if (!data || !data.me) return;
+  welfareBody.innerHTML = '';
+  const meBox = document.createElement('div');
+  meBox.className = 'wf-me';
+  const balLine = document.createElement('div');
+  balLine.append('Số dư của bạn: ');
+  const balB = document.createElement('b'); balB.textContent = wfMoney(data.me.balance);
+  balLine.appendChild(balB);
+  const pnlLine = document.createElement('div');
+  pnlLine.append('Tổng PnL: ');
+  const pnlB = document.createElement('b');
+  pnlB.className = wfPnlClass(data.me.pnl); pnlB.textContent = wfPnl(data.me.pnl);
+  pnlLine.appendChild(pnlB);
+  const stLine = document.createElement('div');
+  stLine.className = 'wf-status';
+  stLine.textContent = data.me.rescuedToday ? 'Hôm nay: đã nhận trợ cấp' : 'Hôm nay: chưa dùng trợ cấp';
+  meBox.append(balLine, pnlLine, stLine);
+  welfareBody.appendChild(meBox);
+
+  const h1 = document.createElement('p');
+  h1.className = 'wf-h'; h1.textContent = 'Bảng PnL toàn sảnh';
+  welfareBody.appendChild(h1);
+  const board = data.board || [];
+  if (!board.length) {
+    const p = document.createElement('p'); p.className = 'wf-empty'; p.textContent = 'Chưa có dữ liệu.';
+    welfareBody.appendChild(p);
+  } else {
+    const table = document.createElement('table');
+    table.className = 'wf-table';
+    for (const row of board) {
+      const tr = document.createElement('tr');
+      const tdName = document.createElement('td'); tdName.textContent = row.name;
+      const tdBal = document.createElement('td'); tdBal.className = 'num'; tdBal.textContent = wfMoney(row.balance);
+      const tdPnl = document.createElement('td'); tdPnl.className = 'num ' + wfPnlClass(row.pnl); tdPnl.textContent = wfPnl(row.pnl);
+      tr.append(tdName, tdBal, tdPnl);
+      table.appendChild(tr);
+    }
+    welfareBody.appendChild(table);
+  }
+
+  const h2 = document.createElement('p');
+  h2.className = 'wf-h'; h2.textContent = 'Nhật ký gần nhất';
+  welfareBody.appendChild(h2);
+  const entries = data.log || [];
+  if (!entries.length) {
+    const p = document.createElement('p'); p.className = 'wf-empty'; p.textContent = 'Chưa có sự kiện nào.';
+    welfareBody.appendChild(p);
+  } else {
+    const ul = document.createElement('ul');
+    ul.className = 'wf-log';
+    for (const e of entries) {
+      const li = document.createElement('li');
+      const tm = document.createElement('span');
+      tm.className = 'wf-time'; tm.textContent = wfClock(e.ts);
+      li.append(tm, document.createTextNode(`${e.name} — ${e.text}`));
+      ul.appendChild(li);
+    }
+    welfareBody.appendChild(ul);
+  }
+}
+
 /* ============ Đồng bộ avatar remote + NPC (khớp state server) ============ */
 const remotes = new Map(); // sessionId -> {av, tx, ty, tz, trot, anim, sitId}
 const npcAvatars = [];
@@ -1767,10 +2280,11 @@ function syncRemotes() {
     seen.add(sessionId);
     let r = remotes.get(sessionId);
     if (!r) {
-      r = { av: makeAvatar({ name: p.name, nameColor: p.role === 'admin' ? '#ff3b30' : undefined }), tx: p.x, ty: p.y, tz: p.z, trot: p.rotY, anim: 'idle', sitId: '' };
+      r = { av: makeAvatar({ name: p.name, nameColor: p.role === 'admin' ? '#ff3b30' : undefined, playerTag: true }), tx: p.x, ty: p.y, tz: p.z, trot: p.rotY, anim: 'idle', sitId: '' };
       remotes.set(sessionId, r);
     }
     r.tx = p.x; r.ty = p.y; r.tz = p.z; r.trot = p.rotY; r.anim = p.anim; r.sitId = p.sitId;
+    if (r.av.pnlTag) r.av.pnlTag.setPnl(p.pnl); // setPnl tự bỏ qua khi giá trị không đổi
   });
   for (const [id, r] of remotes) if (!seen.has(id)) { scene.remove(r.av.group); remotes.delete(id); }
   countEl.textContent = `👥 ${seen.size + 1} người trong sảnh`;
@@ -1792,6 +2306,9 @@ const money = (v) => (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US', 
 setInterval(() => {
   if (!room) return;
   const st = room.state;
+  // PnL cá nhân của chính mình -> nhãn tên trên đầu avatar của mình.
+  const selfP = st.players && room.sessionId ? st.players.get(room.sessionId) : null;
+  if (selfP && me && me.av.pnlTag) me.av.pnlTag.setPnl(selfP.pnl);
   document.getElementById('tp-price').textContent = fmtPrice(document.getElementById('tp-symbol').value,
     { XAUUSD: st.priceXAU, EURUSD: st.priceEUR, BTCUSD: st.priceBTC }[document.getElementById('tp-symbol').value]);
   const bal = document.getElementById('acc-balance'), eq = document.getElementById('acc-equity'), pn = document.getElementById('acc-pnl');
@@ -1833,13 +2350,16 @@ function loop(now) {
   const t = now / 1000;
 
   if (!reducedMotion) for (const fan of fanGroups) fan.rotation.y += dt * 2.6;
+  // Khói hương: tạm dừng khi tab ẩn (tiết kiệm pin + không dồn hạt).
+  if (!document.hidden) updateSmoke(dt);
 
   // Tương tác phím E thống nhất: overlay đang mở thì E đóng lại; ngược lại
   // kích hoạt tương tác gần nhất (ngồi/đứng dậy, kệ sách, kho dụng cụ).
   if (input.interact) {
     input.interact = false;
-    if (me) {
+    if (me && !cutscene) {
       if (npcPanelOpen) closeNpcPanel();
+      else if (welfareOpen) closeWelfare();
       else if (shelfOpen) closeShelf();
       else if (closetOpen) closeCloset();
       else {
@@ -1848,6 +2368,10 @@ function loop(now) {
           if (it.type === 'may') {
             // Mây đang bận với người khác thì không mở được (server cũng khóa)
             if (!mayBusyOther && room) room.send('npc:open', {});
+          } else if (it.type === 'incense') {
+            startIncense();
+          } else if (it.type === 'welfare') {
+            openWelfare();
           } else if (it.type === 'stand') {
             const seat = state.sitting;
             state.sitting = null;
@@ -1874,6 +2398,8 @@ function loop(now) {
   if (state.keys.has('s') || state.keys.has('arrowdown')) iz += 1;
   if (state.keys.has('a') || state.keys.has('arrowleft')) ix -= 1;
   if (state.keys.has('d') || state.keys.has('arrowright')) ix += 1;
+  // Cutscene dâng hương: khóa di chuyển + nhảy cho tới khi trả điều khiển.
+  if (cutscene) { ix = 0; iz = 0; input.jump = false; }
 
   const ground = groundHeight(state.pos.x, state.pos.z);
   const onGround = state.pos.y <= ground + 0.001;
@@ -1927,6 +2453,7 @@ function loop(now) {
     while (target - cur < -Math.PI) target += Math.PI * 2;
     me.av.group.rotation.y = cur + (target - cur) * Math.min(1, dt * 12);
     posePlayer(me.av, state.sitting ? 'sit' : (moving ? 'run' : 'idle'), t, moving);
+    applyBow(me.av, 'me', now);
     me.av.blob.position.y = 0.02 + g2 - me.av.group.position.y;
   }
 
@@ -1945,17 +2472,20 @@ function loop(now) {
   } else if (npcPanelOpen) {
     sitBtn.style.display = 'block';
     sitBtn.textContent = '✖ E · Đóng chat';
-  } else if (shelfOpen || closetOpen) {
+  } else if (shelfOpen || closetOpen || welfareOpen) {
     sitBtn.style.display = 'block';
     sitBtn.textContent = '✖ E · Đóng';
+  } else if (cutscene) {
+    sitBtn.style.display = 'none';
   } else {
     const it = nearestInteractable();
     sitBtn.style.display = it ? 'block' : 'none';
     if (it) sitBtn.textContent = (it.type === 'may' && mayBusyOther) ? '💬 Mây đang trò chuyện' : it.label;
   }
 
-  // Mây: pose thở nhẹ tại chỗ + tự "tạm rời" khi người chơi đi xa khỏi quầy
+  // Mây + nhân viên trợ cấp: pose thở nhẹ tại chỗ
   poseNpc(mayAv, 'idle', t, false);
+  poseNpc(welfareAv, 'idle', t, false);
   if (myMaySession && !mayAwaySent && room
     && Math.hypot(state.pos.x - MAY_POS.x, state.pos.z - MAY_POS.z) > 3.4) {
     room.send('npc:away', {});
@@ -1968,17 +2498,35 @@ function loop(now) {
   const cx = state.pos.x + Math.sin(state.camYaw) * Math.cos(state.camPitch) * dist;
   const cz = state.pos.z + Math.cos(state.camYaw) * Math.cos(state.camPitch) * dist;
   const cy = state.pos.y + 1.6 + Math.sin(state.camPitch) * dist;
-  camera.position.set(
+  const camNormal = new THREE.Vector3(
     clampN(cx, -18.9, 18.9),
     clampN(Math.max(0.7, cy), 0.7, 12.3),
     clampN(cz, -17.3, 17.5),
   );
-  camera.lookAt(state.pos.x, state.pos.y + 1.45, state.pos.z);
+  if (cutscene && cinePos) {
+    // Cutscene dâng hương (~4.6s): camera lướt tới khung hình lư hương +
+    // người dâng, hết giờ thì tự trả điều khiển.
+    if (now - cutscene.start >= 4600) endCutscene();
+    const target = new THREE.Vector3(INCENSE_POS.x + 2.9, 2.05, INCENSE_POS.z - 3.9);
+    cinePos.lerp(target, 1 - Math.exp(-3.2 * dt));
+    camera.position.copy(cinePos);
+    camera.lookAt(INCENSE_POS.x, 1.1, INCENSE_POS.z);
+  } else if (camBlend) {
+    // Lướt mềm từ khung hình điện ảnh về góc camera thường (0.45s).
+    camBlend.t += dt / 0.45;
+    const s = camBlend.t >= 1 ? 1 : (1 - Math.pow(1 - camBlend.t, 3));
+    camera.position.lerpVectors(camBlend.from, camNormal, s);
+    camera.lookAt(state.pos.x, state.pos.y + 1.45, state.pos.z);
+    if (camBlend.t >= 1) camBlend = null;
+  } else {
+    camera.position.copy(camNormal);
+    camera.lookAt(state.pos.x, state.pos.y + 1.45, state.pos.z);
+  }
 
   // Remote + NPC nội suy
   syncRemotes(); syncNpcs();
   const k = 1 - Math.exp(-10 * dt);
-  for (const r of remotes.values()) {
+  for (const [sid, r] of remotes) {
     const sitOff = r.anim === 'sit' ? ((SEAT_BY_ID[r.sitId] || {}).sitY ?? 0.42) : 0;
     r.av.group.position.lerp(new THREE.Vector3(r.tx, r.ty + sitOff, r.tz), k);
     let dr = r.trot - r.av.group.rotation.y;
@@ -1986,6 +2534,7 @@ function loop(now) {
     r.av.group.rotation.y += dr * k;
     const mv = Math.hypot(r.tx - r.av.group.position.x, r.tz - r.av.group.position.z) > 0.05;
     posePlayer(r.av, r.anim, t, mv);
+    applyBow(r.av, sid, now);
     r.av.blob.position.y = 0.02 + r.ty - r.av.group.position.y;
   }
   for (const r of npcAvatars) {

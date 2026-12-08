@@ -58,6 +58,9 @@ setTimeout(function () {
     <div id="positions"></div>
   </div>
 
+  <div id="letterbox"><div class="lb-bar lb-top"></div><div class="lb-bar lb-bottom"></div></div>
+  <div id="toast" style="display:none"></div>
+
   <button id="sit-btn" style="display:none">🪑 Ngồi</button>
   <button id="logout-btn" style="display:none">🚪 Đăng xuất</button>
   <button id="feedback-btn" style="display:none">✉️ Báo lỗi</button>
@@ -101,7 +104,7 @@ setTimeout(function () {
     </form>
   </section>
   <div id="joystick" style="display:none"><div id="joy-knob"></div></div>
-  <div id="hint">WASD/di chuyển • Kéo chuột để xoay camera • E để tương tác (ngồi, kệ sách, kho dụng cụ)</div>
+  <div id="hint">WASD/di chuyển • Kéo chuột để xoay camera • E để tương tác (ngồi, kệ sách, kho, dâng hương, trợ cấp)</div>
 
   <div id="login-overlay" style="display:none">
     <form id="login-form">
@@ -120,10 +123,36 @@ setTimeout(function () {
   <div id="shelf-overlay" class="overlay" style="display:none">
     <div class="overlay-inner">
       <p class="ov-title">Kệ sách hội trường</p>
-      <p class="ov-sub">Chạm vào một cuốn để nhấc lên xem</p>
+      <p class="ov-sub">Chạm vào một cuốn để mở ra đọc</p>
       <div id="book-fan"></div>
-      <div id="book-detail"></div>
+      <div id="book-reader" style="display:none">
+        <div class="book-open">
+          <div class="page page-left">
+            <div class="reader-glyph" id="reader-glyph"></div>
+            <div class="reader-title" id="reader-title"></div>
+            <div class="reader-sub" id="reader-sub"></div>
+            <div class="reader-foot">Hội trường Trading</div>
+          </div>
+          <div class="page page-right">
+            <p class="reader-text" id="reader-text"></p>
+            <div class="reader-pageno" id="reader-pageno"></div>
+            <div class="flip-page" id="flip-page" style="display:none"></div>
+          </div>
+          <button type="button" class="reader-nav prev" id="reader-prev" aria-label="Trang trước">◀</button>
+          <button type="button" class="reader-nav next" id="reader-next" aria-label="Trang sau">▶</button>
+        </div>
+        <button type="button" class="ov-close-btn" id="reader-back">← Kệ sách</button>
+      </div>
       <button type="button" class="ov-close-btn" id="shelf-close">Đóng</button>
+    </div>
+  </div>
+
+  <div id="welfare-overlay" class="overlay" style="display:none">
+    <div class="overlay-inner closet-inner welfare-inner">
+      <p class="ov-title">🤝 Trợ cấp xã hội</p>
+      <p class="ov-sub">Số dư dưới $10 sẽ được cấp lại $500 — mỗi ngày 1 lần, không cộng dồn.</p>
+      <div id="welfare-body"></div>
+      <button type="button" class="ov-close-btn" id="welfare-close">Đóng</button>
     </div>
   </div>
 

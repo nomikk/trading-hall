@@ -23,6 +23,7 @@ const http = require('http');
 const path = require('path');
 const { Client } = require('colyseus.js');
 const { pnlOf } = require('../server/hallRoom');
+const welfareMod = require('../server/welfare');
 
 const PORT = 2577;
 const ENDPOINT = `ws://localhost:${PORT}`;
@@ -52,8 +53,49 @@ async function main() {
   const pnl2 = pnlOf({ symbol: 'XAUUSD', side: 'SELL', lots: 0.10, entry: 3600 }, 3595);
   check('PnL vàng: SELL 0.10 lot, giá -$5 -> +$50', Math.abs(pnl2 - 50) < 1e-9, `pnl=${pnl2}`);
 
+  // --- Welfare (trợ cấp xã hội): unit thuần hàm qua createLedger ---
+  {
+    const L = welfareMod.createLedger();
+    const D1 = '2026-12-08', D2 = '2026-12-09';
+    const a = L.ensure('u1', 'User One');
+    check('Welfare unit: khởi tạo -> balance 500, PnL 0',
+      a.balance === 500 && L.pnlOf(a) === 0, `balance=${a.balance}, pnl=${L.pnlOf(a)}`);
+    check('Welfare unit: số dư 500 -> không cấp', L.checkRescue('u1', D1) === null);
+    L.applyTrade('u1', -490); // balance = 10 đúng ngưỡng
+    check('Welfare unit: số dư đúng 10 -> KHÔNG cấp (điều kiện < 10)',
+      L.get('u1').balance === 10 && L.checkRescue('u1', D1) === null, `balance=${L.get('u1').balance}`);
+    L.applyTrade('u1', -0.01); // balance = 9.99
+    const pnlBefore = L.pnlOf(L.get('u1'));
+    const r1 = L.checkRescue('u1', D1);
+    const aAfter = L.get('u1');
+    check('Welfare unit: số dư 9.99 -> cấp về đúng 500, contributions tăng đúng phần cấp, PnL không nhảy',
+      !!r1 && aAfter.balance === 500 && Math.abs(r1.granted - 490.01) < 1e-9
+        && Math.abs(aAfter.contributions - 990.01) < 1e-9 && Math.abs(L.pnlOf(aAfter) - pnlBefore) < 1e-9,
+      `granted=${r1 && r1.granted}, contributions=${aAfter.contributions}, pnl=${L.pnlOf(aAfter)} (trước ${pnlBefore})`);
+    check('Welfare unit: gọi lại CÙNG ngày -> không cấp nữa', L.checkRescue('u1', D1) === null);
+    L.applyTrade('u1', -495); // balance = 5
+    check('Welfare unit: cùng ngày dù xuống 5 -> vẫn không cấp', L.checkRescue('u1', D1) === null);
+    const r2 = L.checkRescue('u1', D2);
+    check('Welfare unit: SANG NGÀY MỚI (dayKey khác) -> cấp lại được',
+      !!r2 && L.get('u1').balance === 500, `balance=${L.get('u1').balance}`);
+    L.applyTrade('u1', -100);
+    const aReset = L.reset('u1');
+    check('Welfare unit: reset -> balance 500 + contributions 500 (PnL 0)',
+      aReset.balance === 500 && aReset.contributions === 500 && L.pnlOf(aReset) === 0);
+    const logTypes = L.recentLog(20).map((e) => e.type);
+    check('Welfare unit: log có đủ init/trade/rescue/reset',
+      logTypes.includes('init') && logTypes.includes('trade') && logTypes.includes('rescue') && logTypes.includes('reset'),
+      logTypes.join(','));
+    const bd = L.board();
+    check('Welfare unit: board có tài khoản + sắp PnL giảm dần',
+      bd.length === 1 && bd[0].name === 'User One' && bd[0].balance === 500 && bd[0].pnl === 0);
+    check('Welfare unit: dayKeyVN trả dạng YYYY-MM-DD',
+      /^\d{4}-\d{2}-\d{2}$/.test(welfareMod.dayKeyVN(new Date('2026-12-08T03:00:00Z'))),
+      welfareMod.dayKeyVN(new Date('2026-12-08T03:00:00Z')));
+  }
+
   const server = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
-    env: { ...process.env, PORT: String(PORT), TRADING_ENABLED: '1' },
+    env: { ...process.env, PORT: String(PORT), TRADING_ENABLED: '1', INCENSE_COOLDOWN_MS: '700' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stderr.on('data', (d) => process.stderr.write('[server-err] ' + d));
@@ -257,6 +299,60 @@ async function main() {
       posSeen ? `entry=${posSeen.entry.toFixed(2)}, lots=${posSeen.lots}` : '');
     check('Server 1 (env TRADING_ENABLED=1): state.tradingEnabled = true',
       roomB.state.tradingEnabled === true, `tradingEnabled=${roomB.state.tradingEnabled}`);
+
+    // --- Trợ cấp xã hội: welfare:get cạnh quầy + PnL trên state + reset ---
+    let welfareData = null;
+    roomA.onMessage('welfare:data', (m) => { welfareData = m; });
+    roomA.send('move', { x: 5.2, y: 0, z: 15.6, rotY: 0, anim: 'idle', sitId: '' });
+    await sleep(500);
+    roomA.send('welfare:get', {});
+    const gotWelfare = await waitFor(() => welfareData, 8000, 'A nhận welfare:data').catch(() => null);
+    check('Welfare: đứng gần quầy -> nhận welfare:data, số dư khởi điểm đúng 500, PnL 0',
+      !!gotWelfare && gotWelfare.me.balance === 500 && gotWelfare.me.pnl === 0 && gotWelfare.me.rescuedToday === false,
+      gotWelfare ? `balance=${gotWelfare.me.balance}, pnl=${gotWelfare.me.pnl}` : 'không nhận được');
+    check('Welfare: bảng toàn sảnh có cả test1 + test2, log có sự kiện khởi tạo của test1',
+      !!gotWelfare && (gotWelfare.board || []).some((r) => r.name === 'test1') && (gotWelfare.board || []).some((r) => r.name === 'test2')
+        && (gotWelfare.log || []).some((e) => e.type === 'init' && e.name === 'test1'),
+      gotWelfare ? `board=${(gotWelfare.board || []).length} tài khoản` : '');
+    const pnlState = await waitFor(() => {
+      let p = null;
+      roomB.state.players.forEach((pl) => { if (pl.name === 'test1') p = pl; });
+      return p && typeof p.pnl === 'number' ? p : null;
+    }, 8000, 'B thấy pnl của A trong state').catch(() => null);
+    check('Welfare: PnL cá nhân có trên player state (B đọc được, = 0)',
+      !!pnlState && pnlState.pnl === 0, pnlState ? `pnl=${pnlState.pnl}` : 'không thấy field pnl');
+
+    // Reset TK (A đang là pro): sổ cá nhân về 500/500 + log 'reset'
+    welfareData = null;
+    roomA.send('resetPaper', {});
+    await sleep(500);
+    roomA.send('welfare:get', {});
+    const gotWelfare2 = await waitFor(() => welfareData, 8000, 'A nhận welfare:data sau reset').catch(() => null);
+    check('Welfare: resetPaper -> số dư 500, PnL 0, log có sự kiện reset của test1',
+      !!gotWelfare2 && gotWelfare2.me.balance === 500 && gotWelfare2.me.pnl === 0
+        && (gotWelfare2.log || []).some((e) => e.type === 'reset' && e.name === 'test1'),
+      gotWelfare2 ? `balance=${gotWelfare2.me.balance}` : 'không nhận được');
+
+    // --- Dâng hương: event broadcast + cooldown phía server ---
+    const incenseEvents = [];
+    let incenseDenied = null;
+    roomB.onMessage('incense:event', (m) => { incenseEvents.push(m); });
+    roomA.onMessage('incense:denied', (m) => { incenseDenied = m; });
+    roomA.send('move', { x: 0, y: 0, z: 15.2, rotY: 0, anim: 'idle', sitId: '' });
+    await sleep(500);
+    roomA.send('incense:offer', {});
+    const ev1 = await waitFor(() => incenseEvents.find((e) => e.displayName === 'test1'), 8000, 'B nhận incense:event lần 1').catch(() => null);
+    check('Hương: offer hợp lệ -> cả phòng nhận incense:event của test1', !!ev1, ev1 ? `sessionId=${(ev1.sessionId || '').slice(0, 6)}…` : 'không nhận được');
+    roomA.send('incense:offer', {});
+    const denied = await waitFor(() => incenseDenied, 8000, 'A nhận incense:denied').catch(() => null);
+    check('Hương: offer ngay lần 2 -> bị denied vì cooldown, còn thời gian chờ > 0',
+      !!denied && denied.reason === 'cooldown' && denied.remainMs > 0,
+      denied ? `remainMs=${denied.remainMs}` : 'không nhận được denied');
+    await sleep(900); // cooldown test chỉ 700ms (env INCENSE_COOLDOWN_MS)
+    roomA.send('incense:offer', {});
+    const evCount = await waitFor(() => (incenseEvents.filter((e) => e.displayName === 'test1').length >= 2 ? true : null),
+      8000, 'B nhận incense:event lần 2 sau cooldown').catch(() => null);
+    check('Hương: hết cooldown -> offer lại được', !!evCount, `events=${incenseEvents.length}`);
 
     // --- NPC Mây: phiên trò chuyện 1-1 ở quầy cafe (npcMay.js) ---
     const npcA = { opened: null, replies: [], errors: [] };
