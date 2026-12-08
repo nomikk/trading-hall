@@ -101,7 +101,7 @@ function requireAdmin(req, res) {
 app.get('/npc/inbox', (req, res) => {
   if (!requireAdmin(req, res)) return;
   const may = npcBridge.get();
-  res.json({ brain: !!(may && may.brainEnabled), envelopes: may ? may.brainList() : [], envSeen: process.env.NPC_BRAIN === undefined ? 'missing' : JSON.stringify(process.env.NPC_BRAIN) });
+  res.json({ brain: !!(may && may.brainEnabled), envelopes: may ? may.brainList() : [] });
 });
 
 // Muse trả lời một lượt: text được đưa vào phiên như tin của Mây. Phiên đã
