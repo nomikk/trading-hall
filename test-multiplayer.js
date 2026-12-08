@@ -116,6 +116,58 @@ async function main() {
     }
   }
 
+  // --- Mây ĐA PHIÊN (3 luồng song song): unit qua createMay + hooks giả ---
+  // Kiểm cơ chế KHE thuần túy (mở/đầy/busy/resume theo tài khoản/admin cắt
+  // ngang/disconnect nhả khe/status) không cần dựng server — chỉ khẳng định
+  // trên các message npc:opened|error|closed và status(), không phụ thuộc
+  // chế độ não (mở phiên ở mọi chế độ đều phát các message này).
+  {
+    const { createMay, MAX_SESSIONS } = require('../server/npcMay');
+    check('Mây đa phiên unit: MAX_SESSIONS mặc định = 3', MAX_SESSIONS === 3, `max=${MAX_SESSIONS}`);
+    const sentU = [];
+    const mayU = createMay({
+      send: (sid, type, payload) => sentU.push({ sid, type, payload }),
+      broadcast: () => {},
+      live: () => ({ count: 5, names: ['uu1', 'uu2', 'uu3', 'uu4', 'uu5'] }),
+    });
+    const openedTo = (sid) => sentU.some((m) => m.sid === sid && m.type === 'npc:opened');
+    const errTo = (sid, code) => sentU.some((m) => m.sid === sid && m.type === 'npc:error' && m.payload.code === code);
+    mayU.open({ sessionId: 'su1', username: 'uu1', displayName: 'UU1', role: 'member' });
+    mayU.open({ sessionId: 'su2', username: 'uu2', displayName: 'UU2', role: 'member' });
+    mayU.open({ sessionId: 'su3', username: 'uu3', displayName: 'UU3', role: 'member' });
+    check('Mây đa phiên unit: 3 người mở 3 phiên CÙNG LÚC đều được',
+      openedTo('su1') && openedTo('su2') && openedTo('su3'));
+    const stFull = mayU.status();
+    check('Mây đa phiên unit: status báo active=3, max=3, busy=true khi đầy',
+      stFull.active === 3 && stFull.max === 3 && stFull.busy === true, JSON.stringify(stFull));
+    mayU.open({ sessionId: 'su4', username: 'uu4', displayName: 'UU4', role: 'member' });
+    check('Mây đa phiên unit: người thứ 4 -> busy', errTo('su4', 'busy') && !openedTo('su4'));
+    // Cùng tài khoản mở lại bằng sessionId mới (reconnect) -> resume đúng
+    // phiên cũ, KHÔNG chiếm thêm khe
+    mayU.open({ sessionId: 'su2b', username: 'uu2', displayName: 'UU2', role: 'member' });
+    const resumedMsg = sentU.find((m) => m.sid === 'su2b' && m.type === 'npc:opened');
+    check('Mây đa phiên unit: cùng tài khoản mở 2 lần -> resume 1 phiên, vẫn dùng 3 khe',
+      !!resumedMsg && resumedMsg.payload.resumed === true && mayU.status().active === 3,
+      `active=${mayU.status().active}`);
+    // Admin cắt ngang khi đầy: phiên thường cũ nhất (uu1) bị đóng đúng quy
+    // trình (npc:closed reason 'admin'), admin vào được, vẫn đủ 3 khe
+    mayU.open({ sessionId: 'suA', username: 'admin', displayName: 'Admin', role: 'admin' });
+    const cutClosed = sentU.find((m) => m.sid === 'su1' && m.type === 'npc:closed');
+    check('Mây đa phiên unit: admin mở khi đầy -> cắt phiên thường cũ nhất, admin vào được',
+      !!cutClosed && cutClosed.payload.reason === 'admin' && openedTo('suA') && mayU.status().active === 3,
+      cutClosed ? `reason=${cutClosed.payload.reason}` : 'không thấy npc:closed cho su1');
+    // Disconnect nhả khe ngay: admin rời phòng -> uu4 (bị busy lúc nãy) mở được
+    mayU.onLeave('suA');
+    mayU.open({ sessionId: 'su4', username: 'uu4', displayName: 'UU4', role: 'member' });
+    check('Mây đa phiên unit: disconnect nhả khe -> người chờ mở được ngay',
+      openedTo('su4') && mayU.status().active === 3, `active=${mayU.status().active}`);
+    // Dọn dẹp: đóng hết -> active 0 (không rò phiên/timer)
+    mayU.end('su2b'); mayU.end('su3'); mayU.end('su4');
+    const stEmpty = mayU.status();
+    check('Mây đa phiên unit: đóng hết -> active=0, busy=false',
+      stEmpty.active === 0 && stEmpty.busy === false, JSON.stringify(stEmpty));
+  }
+
   const server = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
     env: { ...process.env, PORT: String(PORT), TRADING_ENABLED: '1', INCENSE_COOLDOWN_MS: '700' },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -431,13 +483,17 @@ async function main() {
       !!deniedFar && deniedFar.reason === 'far',
       deniedFar ? `reason=${deniedFar.reason}` : 'không nhận được denied');
 
-    // --- NPC Mây: phiên trò chuyện 1-1 ở quầy cafe (npcMay.js) ---
-    const npcA = { opened: null, replies: [], errors: [] };
+    // --- NPC Mây: phiên trò chuyện ở quầy cafe (npcMay.js) — tối đa 3
+    // phiên SONG SONG (nâng cấp 08/12/2026): A + B mở cùng lúc, chat độc
+    // lập; C mở luồng 3/3; D bị busy; nhả khe theo npc:end/disconnect ---
+    const npcA = { opened: null, replies: [], errors: [], statuses: [] };
     roomA.onMessage('npc:opened', (m) => { npcA.opened = m; });
     roomA.onMessage('npc:reply', (m) => { npcA.replies.push(m); });
     roomA.onMessage('npc:error', (m) => { npcA.errors.push(m); });
-    const npcB = { opened: null, errors: [] };
+    roomA.onMessage('npc:status', (m) => { npcA.statuses.push(m); });
+    const npcB = { opened: null, replies: [], errors: [] };
     roomB.onMessage('npc:opened', (m) => { npcB.opened = m; });
+    roomB.onMessage('npc:reply', (m) => { npcB.replies.push(m); });
     roomB.onMessage('npc:error', (m) => { npcB.errors.push(m); });
 
     // Chưa mở phiên mà gửi tin -> bị từ chối (no-session)
@@ -460,17 +516,28 @@ async function main() {
     check('Mây: mở phiên thành công + câu chào', !!opened && typeof opened.greeting === 'string' && opened.greeting.length > 10,
       opened ? opened.greeting : 'không mở được');
 
-    // B tới quầy mở phiên trong lúc Mây bận với A -> bị khóa (busy)
+    // B tới quầy mở phiên trong lúc A đang nói chuyện -> ĐƯỢC mở phiên
+    // SONG SONG (luồng 2/3 — nâng cấp đa phiên 08/12/2026), câu chào riêng
     roomB.send('move', { x: -16.8, y: 0, z: 9.0, rotY: -1.4, anim: 'idle', sitId: '' });
     await sleep(500);
     roomB.send('npc:open', {});
-    const errBusy = await waitFor(() => npcB.errors.find((e) => e.code === 'busy'), 8000, 'npc:error busy').catch(() => null);
-    check('Mây: người thứ hai bị khóa khi Mây đang bận', !!errBusy && !npcB.opened, errBusy ? errBusy.msg : '');
+    const openedPar = await waitFor(() => npcB.opened, 8000, 'B mở phiên song song với A').catch(() => null);
+    check('Mây: B mở phiên SONG SONG với A (luồng 2/3) + câu chào riêng, không bị busy',
+      !!openedPar && typeof openedPar.greeting === 'string' && openedPar.greeting.length > 10
+        && !npcB.errors.find((e) => e.code === 'busy'),
+      openedPar ? openedPar.greeting : 'không mở được');
 
     // A gọi món trong menu -> Mây xác nhận đúng món (và ghi nhớ món quen)
     roomA.send('npc:say', { text: 'Cho anh một bạc xỉu ít đường' });
     const repOrder = await waitFor(() => npcA.replies.find((r) => /bạc xỉu/i.test(r.text || '')), 8000, 'Mây xác nhận món').catch(() => null);
     check('Mây: gọi bạc xỉu -> xác nhận đúng món', !!repOrder, repOrder ? repOrder.text : '');
+
+    // B gọi món KHÁC trong phiên của mình -> B nhận xác nhận của B; phiên
+    // của A không lẫn tin của B (hai phiên độc lập thật sự)
+    roomB.send('npc:say', { text: 'Cho anh một trà đào' });
+    const repBOrder = await waitFor(() => npcB.replies.find((r) => /trà đào/i.test(r.text || '')), 8000, 'B nhận xác nhận trà đào').catch(() => null);
+    check('Mây: B gọi trà đào trong phiên riêng -> nhận xác nhận đúng món', !!repBOrder, repBOrder ? repBOrder.text : '');
+    check('Mây: phiên của A KHÔNG lẫn tin của B', !npcA.replies.some((r) => /trà đào/i.test(r.text || '')));
 
     // A hỏi giá vàng -> câu né đúng LIMITS ("không rành" + chỉ màn hình/pro)
     roomA.send('npc:say', { text: 'Giá vàng hôm nay bao nhiêu em?' });
@@ -506,27 +573,72 @@ async function main() {
     const repSpam = await waitFor(() => npcA.replies.find((r) => /admin/.test(r.text || '')), 8000, 'Mây nhắc spam').catch(() => null);
     check('Mây: tin vô nghĩa -> nhắc khéo (câu đùa admin tốn tiền)', !!repSpam, repSpam ? repSpam.text : '');
 
-    // A đóng bảng (tạm rời 60s): B vẫn bị khóa; A quay lại -> resume phiên cũ
+    // A đóng bảng (tạm rời 60s): phiên của B vẫn sống bình thường (B cảm
+    // ơn -> vẫn có trả lời); A quay lại -> resume đúng phiên cũ của A
     roomA.send('npc:away', {});
     await sleep(400);
-    npcB.errors.length = 0;
-    roomB.send('npc:open', {});
-    const errBusy2 = await waitFor(() => npcB.errors.find((e) => e.code === 'busy'), 8000, 'npc:error busy khi A tạm rời').catch(() => null);
-    check('Mây: A tạm rời — B vẫn bị khóa', !!errBusy2, errBusy2 ? errBusy2.msg : '');
+    roomB.send('npc:say', { text: 'Cảm ơn em nhiều' });
+    const repBThanks = await waitFor(() => npcB.replies.find((r) => /Không có gì/.test(r.text || '')), 8000, 'B vẫn chat được khi A tạm rời').catch(() => null);
+    check('Mây: A tạm rời — phiên của B vẫn sống (B chat tiếp được)', !!repBThanks, repBThanks ? repBThanks.text : '');
     npcA.opened = null;
     roomA.send('npc:open', {});
     const resumed = await waitFor(() => npcA.opened, 8000, 'A resume phiên với Mây').catch(() => null);
     check('Mây: A quay lại trong 60s -> resume đúng phiên cũ', !!resumed && resumed.resumed === true && (resumed.history || []).length >= 3,
       resumed ? `history=${(resumed.history || []).length} tin` : 'không resume được');
 
-    // A rời phòng -> phiên tự đóng, B mở phiên được
+    // C (test3) vào mở luồng 3/3; D (test4) là người thứ 4 -> 'busy'.
+    // npc:status phải báo đúng active/max/busy. B kết thúc phiên -> D mở
+    // được ngay (nhả khe theo npc:end).
+    const loginC = await login('test3', 'test3');
+    const loginD2 = await login('test4', 'test4');
+    const clientC = new Client(ENDPOINT);
+    const roomC = await clientC.joinOrCreate('hall', { token: loginC.body.token });
+    const clientD2 = new Client(ENDPOINT);
+    const roomD2 = await clientD2.joinOrCreate('hall', { token: loginD2.body.token });
+    const npcC = { opened: null, errors: [] };
+    roomC.onMessage('npc:opened', (m) => { npcC.opened = m; });
+    roomC.onMessage('npc:error', (m) => { npcC.errors.push(m); });
+    const npcD = { opened: null, errors: [] };
+    roomD2.onMessage('npc:opened', (m) => { npcD.opened = m; });
+    roomD2.onMessage('npc:error', (m) => { npcD.errors.push(m); });
+    roomC.send('move', { x: -17.2, y: 0, z: 11.2, rotY: -1.2, anim: 'idle', sitId: '' });
+    roomD2.send('move', { x: -16.6, y: 0, z: 9.6, rotY: -1.4, anim: 'idle', sitId: '' });
+    await sleep(500);
+    roomC.send('npc:open', {});
+    const openedC = await waitFor(() => npcC.opened, 8000, 'C mở phiên (luồng 3/3)').catch(() => null);
+    check('Mây: C mở được phiên thứ 3 (đủ 3/3 luồng song song)',
+      !!openedC && typeof openedC.greeting === 'string' && openedC.greeting.length > 10,
+      openedC ? openedC.greeting : 'không mở được');
+    const stFull = await waitFor(() => npcA.statuses.find((s) => s.active === 3 && s.max === 3 && s.busy === true), 8000, 'npc:status báo 3/3').catch(() => null);
+    check('Mây: npc:status báo active=3, max=3, busy=true khi đầy', !!stFull, stFull ? JSON.stringify(stFull) : 'không thấy status 3/3');
+    roomD2.send('npc:open', {});
+    const errBusyD = await waitFor(() => npcD.errors.find((e) => e.code === 'busy'), 8000, 'D bị busy khi đầy 3/3').catch(() => null);
+    check('Mây: D (người thứ 4) -> busy khi đã đầy 3/3', !!errBusyD && !npcD.opened, errBusyD ? errBusyD.msg : '');
+    roomB.send('npc:end', {});
+    await sleep(500);
+    roomD2.send('npc:open', {});
+    const openedD = await waitFor(() => npcD.opened, 8000, 'D mở phiên sau khi B nhả khe').catch(() => null);
+    check('Mây: một phiên kết thúc (npc:end) -> người chờ (D) mở được ngay',
+      !!openedD && typeof openedD.greeting === 'string' && openedD.greeting.length > 10,
+      openedD ? openedD.greeting : 'không mở được');
+
+    // A rời phòng (disconnect) -> phiên của A nhả khe ngay; B (vừa kết
+    // thúc phiên lúc nãy) mở lại được
     await roomA.leave();
     await sleep(600);
+    npcB.opened = null;
     roomB.send('npc:open', {});
-    const openedB = await waitFor(() => npcB.opened, 8000, 'B mở phiên sau khi A rời phòng').catch(() => null);
-    check('Mây: A rời phòng -> B mở phiên được', !!openedB && typeof openedB.greeting === 'string' && openedB.greeting.length > 10,
-      openedB ? openedB.greeting : 'không mở được');
-    if (openedB) { roomB.send('npc:end', {}); await sleep(300); }
+    const openedB2 = await waitFor(() => npcB.opened, 8000, 'B mở lại sau khi A rời phòng').catch(() => null);
+    check('Mây: A rời phòng (disconnect) -> nhả khe, B mở lại phiên được',
+      !!openedB2 && typeof openedB2.greeting === 'string' && openedB2.greeting.length > 10,
+      openedB2 ? openedB2.greeting : 'không mở được');
+    // Dọn dẹp: đóng các phiên còn lại, C/D rời phòng
+    roomB.send('npc:end', {});
+    roomC.send('npc:end', {});
+    roomD2.send('npc:end', {});
+    await sleep(300);
+    await roomC.leave();
+    await roomD2.leave();
 
     await roomB.leave();
 
@@ -884,6 +996,63 @@ async function main() {
       roomW.send('npc:end', {});
       await sleep(300);
       await roomW.leave();
+
+      // (d) HAI PHIÊN SONG SONG qua mock API (test2 + test3 mở cùng lúc):
+      // cả hai đều nhận câu chào API; request của phiên nào phải mang
+      // system ngữ cảnh của khách đó và history CHỈ chứa tin của phiên đó
+      // (không lẫn món của phiên kia).
+      mockState.fail = false;
+      const loginW2 = await login4('test2', 'test2');
+      const loginW3 = await login4('test3', 'test3');
+      const clientW2 = new Client(`ws://localhost:${PORT4}`);
+      const roomW2 = await clientW2.joinOrCreate('hall', { token: loginW2.body.token });
+      const clientW3 = new Client(`ws://localhost:${PORT4}`);
+      const roomW3 = await clientW3.joinOrCreate('hall', { token: loginW3.body.token });
+      const mayW2 = { opened: null, replies: [] };
+      roomW2.onMessage('npc:opened', (m) => { mayW2.opened = m; });
+      roomW2.onMessage('npc:reply', (m) => { mayW2.replies.push(m); });
+      const mayW3 = { opened: null, replies: [] };
+      roomW3.onMessage('npc:opened', (m) => { mayW3.opened = m; });
+      roomW3.onMessage('npc:reply', (m) => { mayW3.replies.push(m); });
+      roomW2.send('move', { x: -17.0, y: 0, z: 10.4, rotY: -1.2, anim: 'idle', sitId: '' });
+      roomW3.send('move', { x: -16.8, y: 0, z: 9.2, rotY: -1.4, anim: 'idle', sitId: '' });
+      await sleep(500);
+      const reqBeforePar = mockState.requests.length;
+      roomW2.send('npc:open', {});
+      roomW3.send('npc:open', {});
+      const greetW2 = await waitFor(() => mayW2.replies.find((r) => r.text === 'MOCK-GREETING: Chào anh, em là Mây.'),
+        8000, 'phiên song song test2 nhận chào mock').catch(() => null);
+      const greetW3 = await waitFor(() => mayW3.replies.find((r) => r.text === 'MOCK-GREETING: Chào anh, em là Mây.'),
+        8000, 'phiên song song test3 nhận chào mock').catch(() => null);
+      check('MWAPI đa phiên: 2 khách mở 2 phiên CÙNG LÚC đều nhận câu chào API', !!greetW2 && !!greetW3);
+      roomW2.send('npc:say', { text: 'Cho anh một espresso' });
+      roomW3.send('npc:say', { text: 'Cho anh một cacao nóng' });
+      const repPar2 = await waitFor(() => mayW2.replies.find((r) => r.text === 'MOCK-REPLY: Em nghe rồi.'),
+        8000, 'phiên test2 nhận reply mock').catch(() => null);
+      const repPar3 = await waitFor(() => mayW3.replies.find((r) => r.text === 'MOCK-REPLY: Em nghe rồi.'),
+        8000, 'phiên test3 nhận reply mock').catch(() => null);
+      check('MWAPI đa phiên: cả 2 phiên đều nhận trả lời API cho lượt của mình', !!repPar2 && !!repPar3);
+      const parReqs = mockState.requests.slice(reqBeforePar);
+      const lastUserOf = (req) => {
+        const ms = (req && req.body.messages) || [];
+        const u = [...ms].reverse().find((m) => m.role === 'user');
+        return u ? String(u.content || '') : '';
+      };
+      const reqEsp = parReqs.find((r) => /espresso/i.test(lastUserOf(r)));
+      const reqCacao = parReqs.find((r) => /cacao/i.test(lastUserOf(r)));
+      check('MWAPI đa phiên: request phiên espresso mang ngữ cảnh test2, history KHÔNG chứa cacao',
+        !!reqEsp && (reqEsp.body.system || '').includes('test2')
+          && !/cacao/i.test(JSON.stringify(reqEsp.body.messages || [])),
+        reqEsp ? 'đúng phiên test2' : 'không thấy request espresso');
+      check('MWAPI đa phiên: request phiên cacao mang ngữ cảnh test3, history KHÔNG chứa espresso',
+        !!reqCacao && (reqCacao.body.system || '').includes('test3')
+          && !/espresso/i.test(JSON.stringify(reqCacao.body.messages || [])),
+        reqCacao ? 'đúng phiên test3' : 'không thấy request cacao');
+      roomW2.send('npc:end', {});
+      roomW3.send('npc:end', {});
+      await sleep(300);
+      await roomW2.leave();
+      await roomW3.leave();
     } finally {
       server4.kill('SIGTERM');
       mockServer.close();

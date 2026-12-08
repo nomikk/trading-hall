@@ -37,8 +37,9 @@
 // rơi về scripted + log cảnh báo (không bao giờ chết vì thiếu env).
 //
 // Cơ chế phiên (kế hoạch mục 9 + 10):
-// - 1 NPC — 1 người trò chuyện; người khác mở phiên -> lỗi 'busy'.
-// - Admin được cắt ngang phiên của người khác.
+// - 1 NPC — tối đa 3 người trò chuyện CÙNG LÚC (MAX_SESSIONS phiên song
+//   song, mỗi phiên độc lập); người thứ 4 mở phiên -> lỗi 'busy'.
+// - Admin được cắt ngang: mở khi đầy -> cắt phiên thường cũ nhất lấy khe.
 // - Đóng bảng / đi xa -> "tạm rời" 60s: quay lại mở tiếp đúng phiên cũ.
 // - 2 phút không tương tác -> kết thúc (nhắc "còn đó không?" ở giây 90).
 // - 5 tin vô nghĩa LIÊN TIẾP -> kết thúc lịch sự + cooldown 5 phút với Mây.
@@ -67,6 +68,10 @@ const SESSION_MAX_MS = 20 * 60 * 1000;
 const MAX_TURNS = 30;
 const NONSENSE_LIMIT = 5;
 const COOLDOWN_MS = 5 * 60 * 1000;
+// Số phiên trò chuyện ĐỒNG THỜI tối đa với Mây (Diego duyệt nâng 1 -> 3 khi
+// Mây chạy não API, 08/12/2026). Env NPC_MAX_SESSIONS ghi đè; tối thiểu 1.
+const MAX_SESSIONS_RAW = parseInt(process.env.NPC_MAX_SESSIONS || '3', 10);
+const MAX_SESSIONS = Number.isFinite(MAX_SESSIONS_RAW) && MAX_SESSIONS_RAW > 0 ? MAX_SESSIONS_RAW : 3;
 
 // Chế độ não: 'claude' = mọi lượt chuyển về Muse qua inbox; 'mwapi' = gọi
 // API trực tiếp phía server; còn lại (hoặc mwapi thiếu key) = kịch bản.
@@ -443,18 +448,49 @@ function answerKnown(ctx) {
   return null;
 }
 
-/* ================= Quản lý phiên ================= */
+/* ================= Quản lý phiên (tối đa MAX_SESSIONS phiên song song) =================
+   Nâng cấp 08/12/2026 (Diego duyệt): Mây tiếp tối đa 3 khách CÙNG LÚC thay
+   vì khóa 1-1 như trước. Mỗi phiên là một object độc lập trong Map theo
+   sessionId (history, hẹn giờ, lượt, degrade API... đều theo phiên); luật
+   từng phiên giữ nguyên 100%: idle 2 phút + nhắc 90s, tạm rời 60s, trần
+   30 lượt/20 phút, vô nghĩa/cooldown theo NGƯỜI CHƠI. Một tài khoản chỉ
+   giữ 1 phiên (mở lại = resume). Đầy 3 khe -> người mới nhận 'busy';
+   admin mở khi đầy -> cắt phiên thường cũ nhất để lấy khe. Client rời
+   phòng (disconnect) -> phiên kết thúc và nhả khe ngay. */
 function createMay(hooks) {
-  let session = null; // { sessionId, username, name, role, turns, startedAt, lastActiveAt, awayUntil, nonsenseStreak, lastFolded, reminded, jokedSpam, pending, history: [], pendingEnvelopes, brainSince, brainHoldSent }
-  const cooldowns = new Map(); // username -> mốc hết cooldown
+  const sessions = new Map(); // sessionId -> phiên đang sống
+  const byUsername = new Map(); // username -> phiên của tài khoản đó
+  const cooldowns = new Map(); // username -> mốc hết cooldown (theo người chơi, không theo phiên)
   // Inbox chế độ não Muse: phong bì đang chờ Muse trả lời (chỉ dùng khi
   // BRAIN_CLAUDE). Mỗi phong bì: { id, kind: 'open'|'say', sessionId, username,
-  // displayName, text, memory, live, history, ts }.
+  // displayName, text, memory, live, history, ts } — sessionId trỏ đúng phiên
+  // của nó, /npc/reply theo sessionId về đúng phiên dù nhiều phiên song song.
   const inbox = [];
   let envSeq = 0;
 
-  const status = () => ({ busy: !!session, withName: session ? session.name : null });
+  const isLive = (s) => !!s && sessions.get(s.sessionId) === s;
+
+  // busy = ĐÃ ĐẦY khe (active >= max); active/max cho client hiển thị
+  // "đang tiếp x/3 khách" cho người đứng ngoài.
+  const status = () => {
+    const first = sessions.values().next().value;
+    return {
+      busy: sessions.size >= MAX_SESSIONS,
+      active: sessions.size,
+      max: MAX_SESSIONS,
+      withName: first ? first.name : null,
+    };
+  };
   const broadcastStatus = () => hooks.broadcast('npc:status', status());
+
+  // Hẹn giờ gắn với MỘT phiên: tự gỡ khỏi sổ khi chạy; endSession dọn toàn
+  // bộ s.timers nên phiên đóng giữa chừng thì callback không chạy nữa —
+  // không rò timer/bộ nhớ khi nhiều phiên mở/đóng liên tục.
+  function later(s, ms, fn) {
+    const t = setTimeout(() => { s.timers.delete(t); if (isLive(s)) fn(); }, ms);
+    s.timers.add(t);
+    return t;
+  }
 
   function pushHistory(s, from, text) {
     s.history.push({ from, text, ts: Date.now() });
@@ -481,10 +517,12 @@ function createMay(hooks) {
     }
   }
 
-  function endSession(reason, opts = {}) {
-    if (!session) return;
-    const s = session;
-    session = null;
+  function endSession(s, reason, opts = {}) {
+    if (!isLive(s)) return;
+    sessions.delete(s.sessionId);
+    if (byUsername.get(s.username) === s) byUsername.delete(s.username);
+    for (const t of s.timers) clearTimeout(t);
+    s.timers.clear();
     dropEnvelopes(s.sessionId); // phiên đóng -> phong bì mồ côi phải rơi theo
     if (reason === 'nonsense') cooldowns.set(s.username, Date.now() + COOLDOWN_MS);
     if (!opts.silent) {
@@ -496,16 +534,17 @@ function createMay(hooks) {
   function deliver(s, payload) {
     // Trễ 0.5–1.1s cho giống người đang trả lời; phiên đóng giữa chừng thì bỏ.
     s.pending = true;
-    setTimeout(() => {
-      if (session !== s) return;
+    later(s, 500 + Math.random() * 600, () => {
       s.pending = false;
       pushHistory(s, 'may', payload.text);
       try { hooks.send(s.sessionId, 'npc:reply', payload); } catch { /* bỏ qua */ }
-    }, 500 + Math.random() * 600);
+    });
   }
 
   // Một lượt trả lời bằng engine kịch bản — tách thành hàm riêng để nhánh
   // degrade của não MWAPI dùng chung đúng một đường với chế độ scripted.
+  // Engine là hàm thuần theo ctx (không giữ state toàn cục) nên chạy song
+  // song cho nhiều phiên không lẫn nhau.
   function scriptedSay(s, text, f) {
     const mem = memOf(s.username);
     const live = typeof hooks.live === 'function' ? hooks.live() : null;
@@ -518,10 +557,7 @@ function createMay(hooks) {
       saveMemory();
     }
     deliver(s, { text: r.text, serve: !!r.serve });
-    if (r.end) {
-      const ref = s;
-      setTimeout(() => { if (session === ref) endSession('bye'); }, 1300);
-    }
+    if (r.end) later(s, 1300, () => endSession(s, 'bye'));
   }
 
   // Chuyển lịch sử phiên -> messages cho Anthropic Messages API: tối đa 10
@@ -544,10 +580,11 @@ function createMay(hooks) {
   }
 
   // Một lượt não MWAPI (bất đồng bộ): đóng gói system prompt (hồ sơ chưng
-  // cất + ngữ cảnh sống) và lịch sử, gọi API, đưa text về phiên đúng đường
-  // như brainReply. Trong lúc chờ, tick() cho idle đứng yên. Lỗi/timeout/
-  // trả rỗng -> câu dự phòng cơ học trong vai + tăng fail streak; đủ 3 lần
-  // liên tiếp -> phiên này degrade về scripted tới khi đóng (say() rẽ nhánh).
+  // cất + ngữ cảnh sống) và lịch sử CỦA PHIÊN ĐÓ, gọi API (mỗi call độc lập,
+  // brain không giữ state của request đang bay), đưa text về đúng phiên.
+  // Trong lúc chờ, tick() cho idle đứng yên. Lỗi/timeout/trả rỗng -> câu dự
+  // phòng cơ học trong vai + tăng fail streak CỦA PHIÊN ĐÓ; đủ 3 lần liên
+  // tiếp -> riêng phiên đó degrade về scripted tới khi đóng (say() rẽ nhánh).
   function mwapiTurn(s, kind) {
     s.apiPending = true;
     s.apiSince = Date.now();
@@ -561,7 +598,7 @@ function createMay(hooks) {
       ? [{ role: 'user', content: MWAPI_OPEN_MSG }]
       : toApiMessages(s);
     mwapiBrain.ask({ system, messages }).then((text) => {
-      if (session !== s) return; // phiên đã đóng/thay trong lúc chờ
+      if (!isLive(s)) return; // phiên đã đóng/thay trong lúc chờ
       s.apiPending = false;
       s.apiFailStreak = 0;
       s.lastActiveAt = Date.now(); // từ đây là lượt của khách
@@ -569,7 +606,7 @@ function createMay(hooks) {
       pushHistory(s, 'may', text);
       try { hooks.send(s.sessionId, 'npc:reply', { text }); } catch { /* client đã rời */ }
     }).catch((err) => {
-      if (session !== s) return;
+      if (!isLive(s)) return;
       s.apiPending = false;
       s.apiFailStreak += 1;
       console.warn(`[npc-may] MWAPI lỗi (lượt lỗi thứ ${s.apiFailStreak} trong phiên của ${s.username}):`, err && err.message);
@@ -591,21 +628,37 @@ function createMay(hooks) {
       hooks.send(sessionId, 'npc:error', { code: 'cooldown', msg: 'Mình vừa nói chuyện xong, anh cho em nghỉ một chút rồi quay lại sau.' });
       return false;
     }
-    if (session) {
-      if (session.sessionId === sessionId || session.username === username) {
-        // Resume: quay lại trong 60s tạm rời (hoặc bấm mở lại) -> tiếp phiên cũ
-        session.sessionId = sessionId;
-        session.awayUntil = 0;
-        session.lastActiveAt = now;
-        hooks.send(sessionId, 'npc:opened', { resumed: true, greeting: '', history: session.history });
-        return true;
+    // Resume: tài khoản ĐÃ có phiên (kể cả đang tạm rời) -> vào lại đúng
+    // phiên cũ, KHÔNG chiếm thêm khe. Client reconnect mang sessionId mới
+    // thì phiên (và phong bì inbox của nó) chuyển sang sessionId mới.
+    const mine = byUsername.get(username);
+    if (mine) {
+      if (mine.sessionId !== sessionId) {
+        sessions.delete(mine.sessionId);
+        for (const e of inbox) if (e.sessionId === mine.sessionId) e.sessionId = sessionId;
+        mine.sessionId = sessionId;
+        sessions.set(sessionId, mine);
       }
+      mine.awayUntil = 0;
+      mine.lastActiveAt = now;
+      hooks.send(sessionId, 'npc:opened', { resumed: true, greeting: '', history: mine.history });
+      return true;
+    }
+    if (sessions.size >= MAX_SESSIONS) {
       if (role === 'admin') {
-        // Admin cắt ngang: đóng phiên hiện tại kèm lời nhắn, mở phiên mới
-        const old = session;
-        try { hooks.send(old.sessionId, 'npc:reply', { text: 'Em xin phép ngắt một chút, anh nomikk đang cần gặp em. Anh ghé lại sau.', kind: 'system' }); } catch { /* bỏ qua */ }
-        endSession('admin');
-      } else {
+        // Admin cắt ngang khi đầy khe: đóng phiên KHÔNG phải của admin cũ
+        // nhất (đúng quy trình kết thúc + báo cho người bị cắt) để lấy khe.
+        let oldest = null;
+        for (const cand of sessions.values()) {
+          if (cand.username === username) continue;
+          if (!oldest || cand.startedAt < oldest.startedAt) oldest = cand;
+        }
+        if (oldest) {
+          try { hooks.send(oldest.sessionId, 'npc:reply', { text: 'Em xin phép ngắt một chút, anh nomikk đang cần gặp em. Anh ghé lại sau.', kind: 'system' }); } catch { /* bỏ qua */ }
+          endSession(oldest, 'admin');
+        }
+      }
+      if (sessions.size >= MAX_SESSIONS) {
         hooks.send(sessionId, 'npc:error', { code: 'busy', msg: 'Mây đang trò chuyện với người khác' });
         return false;
       }
@@ -614,24 +667,27 @@ function createMay(hooks) {
     mem.visits += 1;
     mem.lastVisit = new Date().toISOString();
     saveMemory();
-    session = {
+    const s = {
       sessionId, username, name: displayName, role,
       turns: 0, startedAt: now, lastActiveAt: now, awayUntil: 0,
       nonsenseStreak: 0, lastFolded: '', reminded: false, jokedSpam: false, pending: false,
       history: [], pendingEnvelopes: 0, brainSince: 0, brainHoldSent: false,
       apiPending: false, apiSince: 0, apiFailStreak: 0, apiDegraded: false,
+      timers: new Set(),
     };
+    sessions.set(sessionId, s);
+    byUsername.set(username, s);
     if (BRAIN_MWAPI) {
       // Chế độ não MWAPI: câu chào mở phiên do API soạn (kèm trí nhớ khách
       // trong system prompt) — client mở bảng trống, câu chào tới ngay sau
       // qua 'npc:reply' như các lượt khác.
       hooks.send(sessionId, 'npc:opened', { resumed: false, greeting: '', history: [], brain: true });
-      mwapiTurn(session, 'open');
+      mwapiTurn(s, 'open');
     } else if (BRAIN_CLAUDE) {
       // Chế độ não Muse: cả câu chào mở phiên cũng là một lượt của Muse.
       // Đóng gói phong bì 'open' (kèm trí nhớ khách + dữ kiện sống) — client
       // mở bảng trống, câu chào tới sau qua POST /npc/reply như tin của Mây.
-      enqueue(session, {
+      enqueue(s, {
         kind: 'open',
         text: '',
         note: 'Khách vừa tới quầy và mở phiên trò chuyện. Hãy chào khách trong vai Mây, dùng trí nhớ khách đính kèm nếu có.',
@@ -642,19 +698,19 @@ function createMay(hooks) {
       hooks.send(sessionId, 'npc:opened', { resumed: false, greeting: '', history: [], brain: true });
     } else {
       const greet = greeting(mem, displayName);
-      pushHistory(session, 'may', greet);
-      hooks.send(sessionId, 'npc:opened', { resumed: false, greeting: greet, history: session.history });
+      pushHistory(s, 'may', greet);
+      hooks.send(sessionId, 'npc:opened', { resumed: false, greeting: greet, history: s.history });
     }
     broadcastStatus();
     return true;
   }
 
   function say(sessionId, rawText) {
-    if (!session || session.sessionId !== sessionId) {
+    const s = sessions.get(sessionId);
+    if (!s) {
       hooks.send(sessionId, 'npc:error', { code: 'no-session', msg: 'Chưa mở phiên nói chuyện với Mây' });
       return;
     }
-    const s = session;
     const text = String(rawText || '').trim().slice(0, 300);
     if (!text || s.pending || s.apiPending) return;
     s.awayUntil = 0;
@@ -665,8 +721,7 @@ function createMay(hooks) {
 
     if (s.turns > MAX_TURNS) {
       deliver(s, { text: 'Mình nói chuyện khá lâu rồi, em phải quay lại việc ở quầy. Khi khác anh ghé tiếp.', kind: 'system' });
-      const ref = s;
-      setTimeout(() => { if (session === ref) endSession('cap'); }, 1300);
+      later(s, 1300, () => endSession(s, 'cap'));
       return;
     }
 
@@ -675,8 +730,7 @@ function createMay(hooks) {
       s.nonsenseStreak += 1;
       if (s.nonsenseStreak >= NONSENSE_LIMIT) {
         deliver(s, { text: 'Em phải quay lại việc ở quầy rồi. Khi nào cần, anh ghé lại nói chuyện tiếp.', kind: 'system' });
-        const ref = s;
-        setTimeout(() => { if (session === ref) endSession('nonsense'); }, 1300);
+        later(s, 1300, () => endSession(s, 'nonsense'));
         return;
       }
       if (!s.jokedSpam) {
@@ -746,30 +800,38 @@ function createMay(hooks) {
   }
 
   function away(sessionId) {
-    if (session && session.sessionId === sessionId && !session.awayUntil) {
-      session.awayUntil = Date.now() + AWAY_MS;
-    }
+    const s = sessions.get(sessionId);
+    if (s && !s.awayUntil) s.awayUntil = Date.now() + AWAY_MS;
   }
 
   function end(sessionId) {
-    if (session && session.sessionId === sessionId) endSession('self');
+    const s = sessions.get(sessionId);
+    if (s) endSession(s, 'self');
   }
 
+  // Client rời phòng (disconnect): kết thúc ngay và nhả khe — khác với
+  // đóng bảng/đi xa (chỉ "tạm rời" 60s rồi quay lại đúng phiên cũ).
   function onLeave(sessionId) {
-    if (session && session.sessionId === sessionId) endSession('leave', { silent: true });
+    const s = sessions.get(sessionId);
+    if (s) endSession(s, 'leave', { silent: true });
   }
 
-  // Gọi mỗi giây từ hallRoom.
+  // Gọi mỗi giây từ hallRoom: duyệt TỪNG phiên (chụp danh sách trước vì
+  // endSession sửa Map ngay trong vòng lặp).
   function tick(now) {
-    if (!session) return;
-    const s = session;
+    if (!sessions.size) return;
+    for (const s of [...sessions.values()]) tickSession(s, now);
+  }
+
+  function tickSession(s, now) {
+    if (!isLive(s)) return;
     if (s.awayUntil) {
-      if (now > s.awayUntil) endSession('away');
+      if (now > s.awayUntil) endSession(s, 'away');
       return;
     }
     if (now - s.startedAt > SESSION_MAX_MS) {
       try { hooks.send(s.sessionId, 'npc:reply', { text: 'Mình nói chuyện khá lâu rồi, em phải quay lại việc ở quầy. Khi khác anh ghé tiếp.', kind: 'system' }); } catch { /* bỏ qua */ }
-      endSession('cap');
+      endSession(s, 'cap');
       return;
     }
     if (BRAIN_MWAPI && s.apiPending) {
@@ -794,7 +856,7 @@ function createMay(hooks) {
     const idle = now - s.lastActiveAt;
     if (idle > IDLE_END_MS) {
       try { hooks.send(s.sessionId, 'npc:reply', { text: 'Chắc anh đang bận. Em đóng phiên ở đây, khi nào rảnh mình nói chuyện tiếp.', kind: 'system' }); } catch { /* bỏ qua */ }
-      endSession('idle');
+      endSession(s, 'idle');
     } else if (idle > IDLE_REMIND_MS && !s.reminded) {
       s.reminded = true;
       try { hooks.send(s.sessionId, 'npc:reply', { text: 'Anh còn đó không? Em vẫn ở quầy, cần gì cứ nói em.', kind: 'remind' }); } catch { /* bỏ qua */ }
@@ -807,17 +869,17 @@ function createMay(hooks) {
     return inbox.map((e) => ({ ...e, history: (e.history || []).slice() }));
   }
 
-  // Muse trả lời một lượt: đưa text vào phiên như tin của Mây, gỡ phong bì
-  // lâu nhất của phiên khỏi inbox. Phiên đã đóng / không có phong bì chờ ->
-  // { ok: false } để endpoint trả 410 cho Muse biết mà bỏ qua.
+  // Muse trả lời một lượt: đưa text vào ĐÚNG phiên mang sessionId đó như
+  // tin của Mây, gỡ phong bì lâu nhất của phiên khỏi inbox. Phiên đã đóng /
+  // không có phong bì chờ -> { ok: false } để endpoint trả 410.
   function brainReply(sessionId, rawText) {
     const text = String(rawText || '').trim().slice(0, 1000);
     if (!text) return { ok: false, error: 'empty-text' };
-    if (!session || session.sessionId !== sessionId) return { ok: false, error: 'session-gone' };
+    const s = sessions.get(sessionId);
+    if (!s) return { ok: false, error: 'session-gone' };
     const idx = inbox.findIndex((e) => e.sessionId === sessionId);
     if (idx < 0) return { ok: false, error: 'no-pending' };
     inbox.splice(idx, 1);
-    const s = session;
     s.pendingEnvelopes = Math.max(0, s.pendingEnvelopes - 1);
     if (s.pendingEnvelopes === 0) { s.brainSince = 0; s.brainHoldSent = false; }
     s.lastActiveAt = Date.now(); // từ đây là lượt của khách: idle chạy lại từ mốc này
@@ -833,4 +895,4 @@ function createMay(hooks) {
   };
 }
 
-module.exports = { createMay, reply, greeting, isNonsense, fold, MAY_POS, addMemoryNote, memorySnapshot, BRAIN_CLAUDE, BRAIN_MWAPI, BRAIN_MODE };
+module.exports = { createMay, reply, greeting, isNonsense, fold, MAY_POS, addMemoryNote, memorySnapshot, BRAIN_CLAUDE, BRAIN_MWAPI, BRAIN_MODE, MAX_SESSIONS };

@@ -1328,11 +1328,29 @@ const MAY_POS = { x: -17.55, z: 10.4 };
 const mayAv = makeAvatar({ name: 'Mây', npc: true, barista: true });
 mayAv.group.position.set(MAY_POS.x, 0, MAY_POS.z);
 mayAv.group.rotation.y = -Math.PI / 2;
-const mayBusyTag = makeTextSprite('💬 đang trò chuyện', '#ffd98a');
+// Thẻ trạng thái trên đầu Mây: hiện số khách đang tiếp (x/3) do server báo
+// qua 'npc:status' — canvas riêng để VẼ LẠI chữ mỗi khi số phiên đổi (chỉ
+// đổi khi có phiên mở/đóng nên rất rẻ). mayActive/mayMax khai báo ở khối
+// chat NPC bên dưới; hàm này chỉ được gọi sau khi có status về.
+const mayTagCanvas = document.createElement('canvas');
+mayTagCanvas.width = 512; mayTagCanvas.height = 128;
+const mayTagTex = new THREE.CanvasTexture(mayTagCanvas);
+const mayBusyTag = new THREE.Sprite(new THREE.SpriteMaterial({ map: mayTagTex, transparent: true, depthWrite: false }));
 mayBusyTag.scale.set(2.4, 0.6, 1);
 mayBusyTag.position.y = 2.95;
 mayBusyTag.visible = false;
 mayAv.group.add(mayBusyTag);
+function drawMayBusyTag() {
+  const g = mayTagCanvas.getContext('2d');
+  g.clearRect(0, 0, 512, 128);
+  g.fillStyle = 'rgba(11,15,22,0.72)';
+  g.beginPath(); g.roundRect(46, 24, 420, 72, 36); g.fill();
+  g.fillStyle = '#ffd98a';
+  g.font = "700 38px 'Avenir Next','Trebuchet MS',system-ui,sans-serif";
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(mayActive >= mayMax ? `💬 Đang bận ${mayActive}/${mayMax} khách` : `💬 Đang tiếp ${mayActive}/${mayMax} khách`, 256, 62);
+  mayTagTex.needsUpdate = true;
+}
 contact(MAY_POS.x, MAY_POS.z, 1.6, 1.6);
 
 /* ============ Khu DÂNG HƯƠNG (tường trước, dưới bức tranh lớn) ============ */
@@ -1732,7 +1750,7 @@ async function connect() {
     room.onMessage('npc:status', onMayStatus);
     room.onMessage('npc:error', (msg) => {
       if (!msg) return;
-      if (msg.code === 'busy') { mayBusyOther = true; mayBusyTag.visible = true; }
+      if (msg.code === 'busy') { mayActive = mayMax; refreshMayBusy(); }
       if (msg.code === 'no-session' && npcPanelOpen) { myMaySession = false; setNpcWaiting(false); }
     });
     room.onMessage('incense:denied', onIncenseDenied);
@@ -2283,7 +2301,9 @@ const npcStatus = document.getElementById('npc-status');
 let npcPanelOpen = false;
 let myMaySession = false;  // server đang giữ phiên cho mình (kể cả lúc tạm rời)
 let mayAwaySent = false;   // đã gửi npc:away cho phiên hiện tại chưa
-let mayBusyOther = false;  // Mây đang trò chuyện với người khác
+let mayBusyOther = false;  // Mây đã ĐẦY 3/3 khách và mình không có phiên
+let mayActive = 0;         // số phiên Mây đang tiếp (server báo qua npc:status)
+let mayMax = 3;            // trần phiên đồng thời (server báo qua npc:status)
 let npcWaiting = false;    // đang chờ Mây trả lời -> khóa ô nhập
 
 function scrollNpcToBottom() { npcList.scrollTop = npcList.scrollHeight; }
@@ -2346,6 +2366,7 @@ npcForm.addEventListener('submit', (e) => {
 function onMayOpened(msg) {
   myMaySession = true;
   mayAwaySent = false;
+  refreshMayBusy();
   openNpcPanel(msg && msg.history);
 }
 function onMayReply(msg) {
@@ -2356,14 +2377,26 @@ function onMayReply(msg) {
 function onMayClosed(msg) {
   myMaySession = false;
   mayAwaySent = false;
+  refreshMayBusy();
   if (npcPanelOpen) {
     if (msg && msg.text) addNpcMessage('may', msg.text, Date.now());
     setNpcWaiting(false);
   }
 }
+// Server báo { busy, active, max }: còn khe (active < max) thì vẫn mở phiên
+// được — gợi ý E hiện thêm "đang tiếp x/3 khách"; đầy 3/3 mới tính là bận.
+// Người đang có phiên của mình không bao giờ bị tính là "bận".
+function refreshMayBusy() {
+  mayBusyOther = mayActive >= mayMax && !myMaySession;
+  mayBusyTag.visible = mayActive > 0;
+  if (mayActive > 0) drawMayBusyTag();
+}
 function onMayStatus(msg) {
-  mayBusyOther = !!(msg && msg.busy) && !myMaySession;
-  mayBusyTag.visible = !!(msg && msg.busy);
+  if (!msg) return;
+  if (typeof msg.active === 'number') mayActive = msg.active;
+  else mayActive = msg.busy ? mayMax : 0; // server cũ không có active/max
+  if (typeof msg.max === 'number' && msg.max > 0) mayMax = msg.max;
+  refreshMayBusy();
 }
 
 /* ============ Báo lỗi / góp ý (lưu trên server) ============ */
@@ -2692,7 +2725,8 @@ function loop(now) {
         const it = nearestInteractable();
         if (it) {
           if (it.type === 'may') {
-            // Mây đang bận với người khác thì không mở được (server cũng khóa)
+            // Mây đã đầy 3/3 khách thì không mở được (server cũng khóa);
+            // còn khe thì mở phiên song song bình thường.
             if (!mayBusyOther && room) room.send('npc:open', {});
           } else if (it.type === 'incense') {
             startIncense();
@@ -2823,8 +2857,15 @@ function loop(now) {
     if (it && cdLeft > 0) {
       sitBtn.classList.add('cd');
       sitBtn.textContent = `🪔 Dâng hương · ${Math.ceil(cdLeft / 1000)}s`;
+    } else if (it && it.type === 'may' && mayBusyOther) {
+      // Mây đầy 3/3 khách: nút XÁM (như lúc cooldown dâng hương), bấm E bị
+      // handler bỏ qua nhờ mayBusyOther — server vẫn là lớp chặn cuối.
+      sitBtn.classList.add('cd');
+      sitBtn.textContent = `💬 Mây đang bận · ${mayActive}/${mayMax} khách`;
     } else if (it) {
-      sitBtn.textContent = (it.type === 'may' && mayBusyOther) ? '💬 Mây đang trò chuyện' : it.label;
+      sitBtn.textContent = (it.type === 'may' && !myMaySession && mayActive > 0)
+        ? `💬 E · Nói chuyện với Mây · đang tiếp ${mayActive}/${mayMax} khách`
+        : it.label;
     }
   }
 
