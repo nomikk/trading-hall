@@ -1717,9 +1717,7 @@ const BOOKS = [
     desc: 'Đếm sóng đẩy 1-2-3-4-5 và sóng điều chỉnh A-B-C — khung lý thuyết cho mọi nhịp hồi của vàng.',
     glyph: '∿∿∿', bg: 'linear-gradient(160deg,#2e3d49,#46586a 55%,#1f2b36)', ink: '#eaf3ff', accent: '#c8d6df',
     pages: [
-      'Sóng 1 là sóng ngại ngùng: mới nhú lên đã sợ, ai cũng bảo "chắc nhịp hồi thôi". Sóng 3 thì khác — sóng 3 là sóng cả sảnh đứng dậy vỗ tay, và cũng là sóng khiến người đứng ngoài tiếc nhất.',
-      'Sóng 5 là sóng của sự tự tin thái quá: tin tức tốt nhất, đông người nhất, và thường là lúc nên lặng lẽ tính đường lui. Đếm sóng sai một nhịp không đáng sợ; đáng sợ là đếm sai mà còn tăng khối lượng.',
-      'Sóng điều chỉnh A-B-C dạy ta một điều giản dị: sau cơn say luôn có cơn tỉnh. Giá hồi không phải để tiếc, mà để người kiên nhẫn mua rẻ hơn người vội vàng. Ai cũng đếm được sóng sau khi sóng đã qua — nghề này trả tiền cho người đếm trước, dù chỉ đúng hơn sai một chút.',
+      'Sóng là quá khứ, hãy nhìn về tương lai.',
     ],
   },
   {
@@ -1727,9 +1725,7 @@ const BOOKS = [
     desc: 'Tổng cương võ học thiên hạ: muốn thắng thị trường, trước hết phải thắng chính mình.',
     glyph: '九陰真經', bg: 'linear-gradient(160deg,#2b0f14,#571d24 55%,#1c090c)', ink: '#f7e3b0', accent: '#e8b64c',
     pages: [
-      'Tổng cương chỉ có một câu: muốn thắng thị trường, trước hết phải thắng chính mình. Kẻ thù mạnh nhất không ngồi ở phía bên kia lệnh — kẻ thù ngồi ngay sau màn hình, tay đặt sẵn trên nút vào lệnh.',
-      'Cửu âm có chiêu "điểm huyệt": thị trường đứng yên bất động trước tin lớn chính là lúc bị điểm huyệt. Cao thủ thật sự biết đứng ngoài chờ huyệt tự giải, chứ không lao vào cấu véo một cơ thể đang tê liệt.',
-      'Luyện võ kỵ nhất là tẩu hỏa nhập ma: thua ba lệnh liên tiếp mà đòi gỡ bằng một lệnh gấp đôi, đó là tẩu hỏa. Bí kíp dạy: đóng sổ, đi pha trà, quay lại khi tâm còn tĩnh. Võ công cao đến đâu cũng không bằng một cái đầu lạnh.',
+      'Giá xanh tay lanh bấm chốt.',
     ],
   },
   {
@@ -1737,9 +1733,7 @@ const BOOKS = [
     desc: 'An sao, lập lá số, đoán vận mệnh — hôm nay cung Tài Bạch sáng hay tối, hợp long hay short?',
     glyph: '✦ ✧ ✦', bg: 'linear-gradient(160deg,#38202f,#57324a 55%,#241019)', ink: '#efe6ff', accent: '#d9a8c6',
     pages: [
-      'Vận mệnh nằm trong bàn tay của bạn, trời đất cũng không can thiệp được. Lá số chỉ cho biết hôm nay trời nắng hay mưa — còn ra đường hay ở nhà, cầm ô hay đội nón, là việc của bạn.',
-      'Cung Tài Bạch hôm nay có sao sáng chiếu: hợp với người biết giữ tiền hơn là người biết kiếm tiền. Người giữ được tiền qua ngày sao xấu, tự khắc sẽ giàu vào ngày sao tốt.',
-      'Vận hạn không đáng sợ bằng vận "gỡ": hạn đến thì ngồi yên là qua, còn cố gỡ thì hạn nối hạn. Thầy dặn: ngày nào lá số bảo "không nên xuất hành", hãy nghe theo — thị trường mai vẫn còn đó, vốn thì chưa chắc.',
+      'Vận mệnh nằm trong bàn tay của bạn, trời đất cũng không can thiệp được.',
     ],
   },
   {
@@ -1747,9 +1741,7 @@ const BOOKS = [
     desc: 'Nhìn xuyên mây Kumo để thấy xu hướng, hỗ trợ và kháng cự trong một cái liếc mắt.',
     glyph: '雲', bg: 'linear-gradient(160deg,#0d3f3a,#14665c 55%,#082a27)', ink: '#e2fff8', accent: '#5fe3c8',
     pages: [
-      'Giá nằm trên mây thì trời quang, giá nằm dưới mây thì trời âm u, còn giá nằm TRONG mây thì tốt nhất là đi pha cà phê. Vào lệnh giữa đám mây mù là cách nhanh nhất để lạc đường.',
-      'Tenkan và Kijun như hai anh em: anh nhanh, em chậm. Anh cắt lên em thì nhà có tin vui, anh cắt xuống em thì nên kiểm tra lại ví tiền. Nhưng hai anh em cãi nhau trong mây thì đừng can — kệ họ.',
-      'Mây dày thì đỡ giá khỏe, mây mỏng thì giá xuyên như không. Có điều mây là chuyện của quá khứ chiếu về tương lai: nó cho biết chỗ nào từng đông người, chứ không hứa hẹn ngày mai ai sẽ đến.',
+      'Kẻ phàm nhân mở tưởng chuyện lên Thiên Đình.',
     ],
   },
   {
@@ -1757,9 +1749,7 @@ const BOOKS = [
     desc: 'Quẻ biến theo thời, thị trường cũng vậy: thịnh cực tất suy, bĩ cực thái lai — thuận thế mà đi.',
     glyph: '☰ ☱ ☲', bg: 'linear-gradient(160deg,#4a3208,#7a5514 55%,#2e1f04)', ink: '#fdf3d0', accent: '#f2cd6b',
     pages: [
-      'Quẻ Càn dạy: rồng bay lên trời cũng có lúc phải hối hận vì bay quá cao. Giá tăng mãi không phải để đuổi theo, mà để người cầm hàng mỉm cười chốt lời trước khi rồng ngoái đầu.',
-      'Bĩ cực thái lai: đáy sâu nhất thường sinh ra nhịp hồi đẹp nhất, như đêm dài nhất báo hiệu ngày sắp sáng. Nhưng bắt đáy bằng cả tài khoản là nhầm quẻ: quẻ nói thời vận đổi chiều, không nói chính xác giờ nào.',
-      'Quẻ Khiêm là quẻ duy nhất mà cả sáu hào đều tốt: người khiêm tốn trước thị trường thì thị trường nhường đường. Đặt cắt lỗ chính là một lễ khiêm tốn — cúi đầu nhỏ để khỏi phải quỳ gối to.',
+      'Vận đổi sao dời, càn khôn lay chuyển, mỗi tài khoản là vẫn lỗ.',
     ],
   },
 ];
@@ -1822,6 +1812,13 @@ function renderReaderPage() {
   readerPageno.textContent = `Trang ${readerPage + 1} / ${b.pages.length}`;
   readerPrev.disabled = readerPage <= 0;
   readerNext.disabled = readerPage >= b.pages.length - 1;
+  // Sách chỉ 1 trang: ẩn hẳn nút lật + dòng chỉ số trang, nội dung căn giữa
+  // trang cho đẹp; sách nhiều trang sau này thì tự hiện lại như cũ.
+  const single = b.pages.length === 1;
+  readerPrev.style.display = single ? 'none' : '';
+  readerNext.style.display = single ? 'none' : '';
+  readerPageno.style.display = single ? 'none' : '';
+  readerText.parentElement.classList.toggle('page-single', single);
 }
 function openReader(i) {
   readerBook = i;
