@@ -20,7 +20,7 @@ const { createTradeEngine } = require('./tradeEngine');
 const chatStore = require('./chatStore');
 const perfStats = require('./perfStats');
 const incenseBoard = require('./incenseBoard');
-const { PRAYER_COMMON, PRAYER_RARE, pRare } = require('./prayerMath');
+const { PRAYER_COMMON, rollRare } = require('./prayerMath');
 
 class Player extends Schema {}
 defineTypes(Player, {
@@ -71,6 +71,31 @@ const CHAT_COOLDOWN_RAW = parseInt(process.env.CHAT_COOLDOWN_MS || '2000', 10);
 const CHAT_COOLDOWN_MS = Number.isFinite(CHAT_COOLDOWN_RAW) && CHAT_COOLDOWN_RAW >= 0 ? CHAT_COOLDOWN_RAW : 2000;
 const SYMBOLS = ['XAUUSD', 'EURUSD', 'BTCUSD'];
 
+// Kho KẾT QUẢ ROLL Ô HIẾM ĐANG CHỜ (pending roll) — Diego chốt
+// 09/12/2026. Mỗi username có tối đa 1 kết quả roll chờ trong RAM của
+// phòng: mở bảng lần đầu (chưa có chờ) mới roll một lần theo PnL lúc đó;
+// các lần mở sau trả NGUYÊN kết quả đó (đóng bảng không khấn cũng giữ
+// nguyên — mở/đóng liên tục để câu ô hiếm là vô ích). Chỉ khi nghi lễ
+// thật sự bắt đầu (offer đạt) kết quả chờ mới bị TIÊU THỤ (consume),
+// lần mở bảng sau mới roll mới. Restart server -> kho RAM trống, roll
+// làm mới (chấp nhận được, Diego đã duyệt cơ chế này).
+function createPendingRolls() {
+  const map = new Map(); // username -> { rareText }
+  return {
+    // Có chờ -> trả chờ; chưa có -> roll bằng rollFn() rồi lưu làm chờ.
+    obtain(username, rollFn) {
+      const cur = map.get(username);
+      if (cur) return cur;
+      const entry = { rareText: rollFn() };
+      map.set(username, entry);
+      return entry;
+    },
+    peek(username) { return map.get(username) || null; },
+    consume(username) { map.delete(username); },
+    get size() { return map.size; },
+  };
+}
+
 function pnlOf(pos, price) {
   if (!price) return 0;
   const dir = pos.side === 'BUY' ? 1 : -1;
@@ -118,10 +143,11 @@ class HallRoom extends Room {
     });
     // Dâng hương: mốc dâng gần nhất theo username (cooldown phía server).
     this.incenseLast = new Map();
-    // Bảng chọn lời khấn đang mở: username -> { rareText, expires }.
-    // SERVER quyết định ô hiếm (xác suất theo PnL) + câu hiếm; client chỉ
-    // được chọn đúng những gì bảng đã cấp (chống giả mạo câu hiếm).
-    this.incensePanels = new Map();
+    // Kết quả roll ô hiếm ĐANG CHỜ theo username (createPendingRolls):
+    // SERVER roll một lần rồi giữ nguyên cho tới khi bị tiêu thụ lúc
+    // khấn thật; client chỉ được chọn đúng câu hiếm trong kết quả chờ
+    // của chính mình (chống giả mạo câu hiếm).
+    this.incensePanels = createPendingRolls();
 
     // NPC Mây (quầy cafe): module hội thoại riêng giữ trạng thái phiên 1-1,
     // khóa/bận, trí nhớ khách. Room chỉ chuyển tiếp message + tick 1s.
@@ -344,10 +370,14 @@ class HallRoom extends Room {
 
     // --- Khu dâng hương: bảng chọn lời khấn + nghi lễ (backlog Mục 1) ---
     // 'incense:panel': client xin nội dung bảng chọn. Server kiểm khoảng
-    // cách + cooldown, tự tung xác suất ô HIẾM theo PnL của người xin (sổ
-    // DB nếu tài khoản DB, sổ RAM nếu tài khoản cứng) và cấp câu hiếm —
-    // client không tự quyết được. Mở bảng KHÔNG tốn cooldown; cooldown
-    // 15s chỉ tính từ lúc nghi lễ thật sự bắt đầu ('incense:offer' đạt).
+    // cách + cooldown rồi cấp bảng: ô HIẾM lấy từ KẾT QUẢ ROLL ĐANG CHỜ
+    // của người xin — chưa có chờ thì roll MỘT LẦN theo PnL lúc đó (sổ
+    // DB nếu tài khoản DB, sổ RAM nếu tài khoản cứng) rồi lưu chờ; đã
+    // có chờ thì trả nguyên, KHÔNG roll lại dù PnL đã đổi và dù người
+    // chơi đóng/mở bảng bao nhiêu lần. Client không tự quyết được ô
+    // hiếm. Mở bảng KHÔNG tốn cooldown; cooldown 15s chỉ tính từ lúc
+    // nghi lễ thật sự bắt đầu ('incense:offer' đạt — cũng là lúc kết
+    // quả chờ bị tiêu thụ).
     this.onMessage('incense:panel', async (client) => {
       const p = this.state.players.get(client.sessionId);
       const username = this.sessionUser.get(client.sessionId);
@@ -358,21 +388,21 @@ class HallRoom extends Room {
       const now = Date.now();
       const remain = INCENSE_COOLDOWN_MS - (now - (this.incenseLast.get(username) || 0));
       if (remain > 0) return client.send('incense:panelData', { error: 'cooldown', remainMs: remain });
-      let pnl = 0;
-      try {
-        if (acc && acc.isDb) {
-          const a = await paperLedger.get(acc.accountId);
-          if (a) pnl = paperLedger.pnlOf(a);
-        } else {
-          const a = welfare.get(username);
-          if (a) pnl = welfare.pnlOf(a);
-        }
-      } catch { /* lỗi đọc sổ -> coi PnL 0, bảng vẫn mở bình thường */ }
-      const rareText = Math.random() < pRare(pnl)
-        ? PRAYER_RARE[Math.floor(Math.random() * PRAYER_RARE.length)]
-        : null;
-      this.incensePanels.set(username, { rareText, expires: now + 60000 });
-      client.send('incense:panelData', { common: PRAYER_COMMON, rare: rareText });
+      let entry = this.incensePanels.peek(username);
+      if (!entry) {
+        let pnl = 0;
+        try {
+          if (acc && acc.isDb) {
+            const a = await paperLedger.get(acc.accountId);
+            if (a) pnl = paperLedger.pnlOf(a);
+          } else {
+            const a = welfare.get(username);
+            if (a) pnl = welfare.pnlOf(a);
+          }
+        } catch { /* lỗi đọc sổ -> coi PnL 0, bảng vẫn mở bình thường */ }
+        entry = this.incensePanels.obtain(username, () => rollRare(pnl));
+      }
+      client.send('incense:panelData', { common: PRAYER_COMMON, rare: entry.rareText });
     });
 
     // 'incense:offer': server kiểm khoảng cách + cooldown 15s/người. Hợp
@@ -382,8 +412,10 @@ class HallRoom extends Room {
     // Client gửi kèm anim đã tung ngẫu nhiên theo PnL: 'vai' | 'lay'
     // (sai/thiếu -> 'vai') và prayer { text, rare } đã chọn từ bảng.
     // Câu THƯỜNG phải thuộc danh sách duyệt; câu HIẾM phải trùng đúng
-    // câu server đã cấp trong bảng đang mở của chính người đó (chưa hết
-    // hạn 60s) — sai -> denied reason 'prayer', KHÔNG tính cooldown.
+    // câu trong KẾT QUẢ ROLL ĐANG CHỜ của chính người đó — sai -> denied
+    // reason 'prayer', KHÔNG tính cooldown và KHÔNG tiêu thụ kết quả
+    // chờ. Offer đạt -> kết quả chờ bị tiêu thụ (dù chọn câu thường,
+    // câu hiếm hay luồng cũ không lời khấn).
     // Không gửi prayer (luồng cũ) -> nghi lễ chạy không lời khấn.
     this.onMessage('incense:offer', (client, data) => {
       const p = this.state.players.get(client.sessionId);
@@ -401,8 +433,8 @@ class HallRoom extends Room {
       if (data && data.prayer && typeof data.prayer.text === 'string') {
         const text = data.prayer.text;
         if (data.prayer.rare === true) {
-          const panel = this.incensePanels.get(username);
-          if (!panel || panel.rareText !== text || now > panel.expires) {
+          const panel = this.incensePanels.peek(username);
+          if (!panel || panel.rareText !== text) {
             return client.send('incense:denied', { remainMs: 0, reason: 'prayer' });
           }
           prayer = { text, rare: true };
@@ -414,7 +446,9 @@ class HallRoom extends Room {
         }
       }
       this.incenseLast.set(username, now);
-      this.incensePanels.delete(username);
+      // Nghi lễ thật sự bắt đầu -> TIÊU THỤ kết quả roll đang chờ; lần
+      // mở bảng sau (hết cooldown) mới roll mới.
+      this.incensePanels.consume(username);
       // Điểm danh dâng hương (bảng thông báo): nghi lễ THẬT SỰ bắt đầu ở
       // đây (cùng thời điểm cooldown chạy) -> ghi 1 dòng log bền, CHỈ
       // cho tài khoản DB. Mở bảng chọn mà không khấn không đi qua điểm
@@ -800,4 +834,4 @@ class HallRoom extends Room {
   }
 }
 
-module.exports = { HallRoom, pnlOf, TRADING_ENABLED, CHAT_COOLDOWN_MS };
+module.exports = { HallRoom, pnlOf, TRADING_ENABLED, CHAT_COOLDOWN_MS, createPendingRolls };

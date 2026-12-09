@@ -35,6 +35,16 @@
     return 0.20 + 0.50 * (loss / (loss + 250));
   }
 
+  // Tung ô hiếm MỘT LẦN cho một lần mở bảng: rng tiêm được để test gieo
+  // hạt (mặc định Math.random). Trả câu hiếm cụ thể, hoặc null nếu ô
+  // hiếm không xuất hiện. Hai lượt rút: cổng xác suất pRare trước, trúng
+  // mới rút chọn câu trong kho hiếm.
+  function rollRare(pnl, rng) {
+    const rand = typeof rng === 'function' ? rng : Math.random;
+    if (rand() >= pRare(pnl)) return null;
+    return PRAYER_RARE[Math.floor(rand() * PRAYER_RARE.length)];
+  }
+
   // ---- Camera cutscene dâng hương (backlog Mục 2) ----
   // Tâm khung = TRUNG ĐIỂM đoạn người khấn <-> lư hương. Khoảng cách theo
   // fit-to-frame: dist = (sep/2)/tan(fov/2) + biên an toàn 1.6, kẹp
@@ -129,7 +139,7 @@
   }
 
   return {
-    PRAYER_COMMON, PRAYER_RARE, pRare,
+    PRAYER_COMMON, PRAYER_RARE, pRare, rollRare,
     incenseCamFrame, CAM_MIN, CAM_MAX,
     NAV_ZONES, isTouchDevice,
   };

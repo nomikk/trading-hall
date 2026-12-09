@@ -53,6 +53,10 @@
 //     client dispose avatar + geometry dùng chung + throttle chart 1s +
 //     lớp phủ ?perf=1 (khẳng định tĩnh trên source), SOAK 50 chu kỳ trên
 //     server9 (join/chat/khấn/trade/leave): phòng về nền, RSS không phình.
+// 22) Pending roll ô hiếm (Diego chốt 09/12/2026): roll MỘT LẦN rồi giữ
+//     nguyên cho tới khi khấn thật mới tiêu thụ — mở/đóng bảng liên tục
+//     không roll lại (chống câu ô hiếm); thống kê roll gieo hạt tại PnL=0
+//     quanh 20%; kho chờ khóa theo username, hai tài khoản độc lập.
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -797,6 +801,47 @@ async function main() {
       Math.abs(PM2.pRare(0) - 0.2) < 1e-9 && Math.abs(PM2.pRare(-250) - 0.45) < 1e-9
         && Math.abs(PM2.pRare(-1500) - 0.6286) < 0.001 && PM2.pRare(500) === 0.2,
       `p(0)=${PM2.pRare(0)} p(-250)=${PM2.pRare(-250)} p(-1500)=${PM2.pRare(-1500)}`);
+    // Roll ô hiếm bằng RNG gieo hạt (mulberry32): thống kê 1000 lần độc
+    // lập tại PnL=0 phải quanh 20% (dải rộng 10–30%); rng ép 0.99 -> null,
+    // rng ép [0,0] -> trúng câu hiếm đầu tiên (tất định).
+    {
+      const mulberry32 = (a) => () => {
+        a |= 0; a = a + 0x6D2B79F5 | 0;
+        let t = Math.imul(a ^ a >>> 15, 1 | a);
+        t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+      };
+      const rngStat = mulberry32(20261209);
+      let rareHits = 0;
+      for (let i = 0; i < 1000; i++) if (PM2.rollRare(0, rngStat)) rareHits++;
+      const rate = rareHits / 1000;
+      check('Khấn: mô phỏng 1000 lần roll độc lập tại PnL=0 -> tỉ lệ ô hiếm trong dải 10–30%',
+        rate >= 0.10 && rate <= 0.30, `rate=${(rate * 100).toFixed(1)}% (${rareHits}/1000)`);
+      check('Khấn: rollRare tất định theo rng tiêm (0.99 -> null; [0,0] -> câu hiếm đầu)',
+        PM2.rollRare(0, () => 0.99) === null
+          && PM2.rollRare(0, (() => { const s = [0, 0]; return () => s.shift(); })()) === PM2.PRAYER_RARE[0]);
+    }
+    // Kho kết quả roll ĐANG CHỜ (createPendingRolls): obtain lần 2 không
+    // roll lại (dù rollFn khác/PnL đã đổi), consume xong mới roll mới, hai
+    // username độc lập.
+    {
+      const { createPendingRolls } = require('../server/hallRoom');
+      const store = createPendingRolls();
+      let rollCalls = 0;
+      const first = store.obtain('u1', () => { rollCalls++; return PM2.PRAYER_RARE[1]; });
+      const second = store.obtain('u1', () => { rollCalls++; return PM2.PRAYER_RARE[3]; });
+      check('Pending roll: mở bảng lần 2 trả NGUYÊN kết quả chờ, không roll lại (rollFn chỉ chạy 1 lần)',
+        first === second && second.rareText === PM2.PRAYER_RARE[1] && rollCalls === 1,
+        `calls=${rollCalls}, rare=${second.rareText}`);
+      const other = store.obtain('u2', () => { rollCalls++; return null; });
+      check('Pending roll: hai tài khoản không dùng chung kết quả chờ',
+        other.rareText === null && store.peek('u1').rareText === PM2.PRAYER_RARE[1] && store.size === 2);
+      store.consume('u1');
+      const third = store.obtain('u1', () => { rollCalls++; return null; });
+      check('Pending roll: sau khi tiêu thụ (khấn xong) lần mở kế mới roll lại',
+        store.peek('u1') === third && third.rareText === null && rollCalls === 3 && store.peek('u2') === other,
+        `calls=${rollCalls}`);
+    }
     // Camera fit-to-frame: khoảng cách tăng theo separation, kẹp min/max,
     // tâm = trung điểm, camera luôn trong sảnh (phía trong phòng).
     const camA = PM2.incenseCamFrame(0, 14.4, 0, 16.6, 72);
@@ -888,6 +933,51 @@ async function main() {
     check('Khấn: mở bảng không chọn không tốn cooldown + chọn câu thường -> event mang đúng câu + rare=false',
       !!evPrayer && evPrayer.prayer.text === PM2.PRAYER_COMMON[0] && evPrayer.prayer.rare === false,
       evPrayer ? JSON.stringify(evPrayer.prayer) : 'không có event kèm prayer');
+    // Pending roll (Diego chốt 09/12): mở bảng 5 lần liên tiếp KHÔNG
+    // khấn -> cả 5 lần server trả Y HỆT (cờ hiếm + câu hiếm); giả mạo
+    // câu hiếm khác kết quả chờ -> denied và kết quả chờ KHÔNG bị tiêu
+    // thụ; khấn thật (câu thường) -> tiêu thụ, mở lại được bảng mới.
+    await sleep(900); // hết cooldown 700ms của offer vừa rồi
+    const panelsA = [];
+    roomA.onMessage('incense:panelData', (m) => { panelsA.push(m); });
+    const openPanelA = async () => {
+      const before = panelsA.length;
+      roomA.send('incense:panel', {});
+      const got = await waitFor(() => panelsA.length > before ? panelsA[panelsA.length - 1] : null,
+        8000, 'A nhận panelData (pending roll)').catch(() => null);
+      return got;
+    };
+    const five = [];
+    for (let i = 0; i < 5; i++) five.push(await openPanelA());
+    const firstPanel = five[0];
+    check('Pending roll: mở bảng 5 lần không khấn -> nội dung giống hệt cả 5 lần (không roll lại)',
+      !!firstPanel && five.every((pd) => pd && !pd.error
+        && pd.rare === firstPanel.rare && JSON.stringify(pd.common) === JSON.stringify(firstPanel.common)),
+      `rare=${firstPanel && firstPanel.rare}`);
+    const forgedRare2 = PM2.PRAYER_RARE.find((t) => t !== (firstPanel && firstPanel.rare));
+    incenseDenied = null;
+    roomA.send('incense:offer', { anim: 'vai', prayer: { text: forgedRare2, rare: true } });
+    const deniedForge2 = await waitFor(() => incenseDenied, 8000, 'A nhận denied (pending)').catch(() => null);
+    const afterForge = await openPanelA();
+    check('Pending roll: giả mạo câu hiếm -> denied "prayer" và kết quả chờ còn nguyên',
+      !!deniedForge2 && deniedForge2.reason === 'prayer'
+        && !!afterForge && afterForge.rare === firstPanel.rare,
+      deniedForge2 ? `reason=${deniedForge2.reason}` : 'không có denied');
+    const evCountBeforeConsume = incenseEvents.filter((e) => e.displayName === 'Khách vãng lai 1' && e.prayer).length;
+    incenseDenied = null;
+    roomA.send('incense:offer', { anim: 'vai', prayer: { text: PM2.PRAYER_COMMON[1], rare: false } });
+    const evConsume = await waitFor(
+      () => {
+        const mine = incenseEvents.filter((e) => e.displayName === 'Khách vãng lai 1' && e.prayer);
+        return mine.length > evCountBeforeConsume ? mine[mine.length - 1] : null;
+      },
+      8000, 'A khấn câu thường (tiêu thụ pending)').catch(() => null);
+    await sleep(900); // hết cooldown -> mở lại phải được (roll mới)
+    const freshPanel = await openPanelA();
+    check('Pending roll: khấn xong -> kết quả chờ bị tiêu thụ, mở lại được bảng (roll mới)',
+      !!evConsume && !!freshPanel && !freshPanel.error
+        && JSON.stringify(freshPanel.common) === JSON.stringify(PM2.PRAYER_COMMON),
+      `ev=${!!evConsume}, denied=${incenseDenied ? incenseDenied.reason : '-'}, fresh.rare=${freshPanel && freshPanel.rare}`);
     // Teleport kiểu navigator: A "nhảy" tới điểm zone Màn hình lớn bằng
     // move thường -> B thấy A ở đúng điểm đó qua state đồng bộ.
     const screenZone = PM2.NAV_ZONES.find((z) => z.id === 'screen');
