@@ -1930,9 +1930,11 @@ const state = {
 };
 const input = { jump: false, interact: false };
 const onKey = (down) => (e) => {
-  const target = e.target;
-  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
-  const k = e.key.toLowerCase();
+  // Đọc phím theo event.code (KeyMap — vị trí phím vật lý) để WASD/E/
+  // Space chạy đúng bất kể bộ gõ Telex/VNI đang bật; đang gõ trong ô
+  // nhập (chat/form) thì KeyMap trả null -> bỏ qua, chữ vào ô bình thường.
+  const k = KeyMap.keyFromEvent(e);
+  if (k === null) return;
   if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(k)) e.preventDefault();
   if (down) {
     state.keys.add(k);
@@ -2250,8 +2252,9 @@ readerNext.addEventListener('click', () => flipPage(1));
 document.getElementById('reader-back').addEventListener('click', () => closeReader(false));
 addEventListener('keydown', (e) => {
   if (!readerOpen) return;
-  if (e.key === 'ArrowRight') { flipPage(1); state.keys.delete('arrowright'); }
-  else if (e.key === 'ArrowLeft') { flipPage(-1); state.keys.delete('arrowleft'); }
+  const k = KeyMap.keyFromEvent(e);
+  if (k === 'arrowright') { flipPage(1); state.keys.delete('arrowright'); }
+  else if (k === 'arrowleft') { flipPage(-1); state.keys.delete('arrowleft'); }
 });
 /* ---- Điều hướng quạt sách bằng phím (khi kệ mở, chưa mở cuốn nào) ----
    A/D và ◀/▶ bước chọn 1 cuốn; W/S cũng bước (W = tiến, S = lùi); Enter
@@ -2269,9 +2272,8 @@ function stepBook(dir) {
 }
 addEventListener('keydown', (e) => {
   if (!shelfOpen || readerOpen) return;
-  const target = e.target;
-  if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
-  const k = e.key.toLowerCase();
+  const k = KeyMap.keyFromEvent(e);
+  if (k === null) return;
   if (k === 'a' || k === 'arrowleft') stepBook(-1);
   else if (k === 'd' || k === 'arrowright') stepBook(1);
   else if (k === 'w' || k === 'arrowup') stepBook(1);

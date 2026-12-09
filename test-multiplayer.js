@@ -79,6 +79,10 @@
 //     cách) -> chặn giả danh (admin/mod/quantrí/nomikk/may...) và tục tĩu
 //     thường quy ở username bot + tên hiển thị web; từ ngắn 'mod'/'may'
 //     so theo token; tài khoản đã tồn tại không bị quét ngược.
+// 28) WASD theo event.code (09/12/2026): bộ gõ Telex/VNI biến dạng
+//     event.key ('ư' cho phím W) — game đọc KeyMap.keyFromEvent theo vị
+//     trí phím vật lý nên vẫn nhận di chuyển; focus ở ô nhập -> null
+//     (gõ chữ bình thường, game không nhận phím).
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -3223,6 +3227,62 @@ async function main() {
       const vOldF = await fa.verifyLogin('old_timer', 'matkhau123');
       check('NameFilter: tài khoản ĐÃ TỒN TẠI không bị quét ngược (vẫn đăng nhập được)',
         !!vOldF && vOldF.displayName === 'Admin Xưa');
+    }
+
+    // --- 28) WASD theo event.code: mô phỏng sự kiện phím bị bộ gõ biến dạng ---
+    {
+      const KeyMap = require('../server/keyMap');
+      const body = { tagName: 'BODY' };
+      check('KeyMap: key bị Telex biến dạng (key="ư", code="KeyW") -> vẫn ra "w"',
+        KeyMap.keyFromEvent({ key: 'ư', code: 'KeyW', target: body }) === 'w');
+      check('KeyMap: code KeyA/KeyS/KeyD/KeyE/Space -> a/s/d/e/space bất kể key bị biến dạng',
+        KeyMap.keyFromEvent({ key: 'a', code: 'KeyA', target: body }) === 'a'
+          && KeyMap.keyFromEvent({ key: 'ớ', code: 'KeyS', target: body }) === 's'
+          && KeyMap.keyFromEvent({ key: 'd', code: 'KeyD', target: body }) === 'd'
+          && KeyMap.keyFromEvent({ key: 'e', code: 'KeyE', target: body }) === 'e'
+          && KeyMap.keyFromEvent({ key: ' ', code: 'Space', target: body }) === ' ');
+      check('KeyMap: mũi tên + Enter theo code',
+        KeyMap.keyFromEvent({ key: 'ArrowUp', code: 'ArrowUp', target: body }) === 'arrowup'
+          && KeyMap.keyFromEvent({ key: 'Enter', code: 'Enter', target: body }) === 'enter');
+      check('KeyMap: focus ở INPUT/TEXTAREA/SELECT -> null (gõ chữ bình thường, game không nhận)',
+        KeyMap.keyFromEvent({ key: 'w', code: 'KeyW', target: { tagName: 'INPUT' } }) === null
+          && KeyMap.keyFromEvent({ key: 'w', code: 'KeyW', target: { tagName: 'TEXTAREA' } }) === null
+          && KeyMap.keyFromEvent({ key: 'w', code: 'KeyW', target: { tagName: 'SELECT' } }) === null);
+      // Mô phỏng đúng vòng lặp chính: nạp phím qua keyFromEvent vào
+      // state.keys rồi tính vector di chuyển như main.js (w -> iz -= 1).
+      const keys = new Set();
+      for (const ev of [
+        { key: 'ư', code: 'KeyW', target: body },
+        { key: 'd', code: 'KeyD', target: body },
+      ]) {
+        const k = KeyMap.keyFromEvent(ev);
+        if (k !== null) keys.add(k);
+      }
+      let ix = 0, iz = 0;
+      if (keys.has('w') || keys.has('arrowup')) iz -= 1;
+      if (keys.has('s') || keys.has('arrowdown')) iz += 1;
+      if (keys.has('a') || keys.has('arrowleft')) ix -= 1;
+      if (keys.has('d') || keys.has('arrowright')) ix += 1;
+      check('KeyMap: mô phỏng vòng lặp — W bị biến dạng + D -> vector tiến + phải (iz=-1, ix=1)',
+        iz === -1 && ix === 1, `ix=${ix}, iz=${iz}`);
+      const keysInInput = new Set();
+      const kIn = KeyMap.keyFromEvent({ key: 'w', code: 'KeyW', target: { tagName: 'INPUT' } });
+      if (kIn !== null) keysInInput.add(kIn);
+      check('KeyMap: mô phỏng vòng lặp — đang focus ô chat thì tập phím di chuyển rỗng',
+        keysInInput.size === 0);
+      const fsK = require('fs');
+      const mainK = fsK.readFileSync(path.join(__dirname, '..', 'client', 'main.js'), 'utf8');
+      const htmlK = fsK.readFileSync(path.join(__dirname, '..', 'client', 'index.html'), 'utf8');
+      check('KeyMap client: cả 3 handler phím (game/kệ sách/trang sách) đều qua KeyMap.keyFromEvent',
+        (mainK.match(/KeyMap\.keyFromEvent\(e\)/g) || []).length >= 3,
+        `số điểm=${(mainK.match(/KeyMap\.keyFromEvent\(e\)/g) || []).length}`);
+      check('KeyMap client: handler game không còn đọc e.key.toLowerCase() trực tiếp',
+        !mainK.includes('const k = e.key.toLowerCase();'));
+      check('KeyMap client: index.html nạp keyMap.js trước main.js',
+        htmlK.includes('src="./keyMap.js"') && htmlK.indexOf('src="./keyMap.js"') < htmlK.indexOf('src="./main.js"'));
+      check('keyMap.js hai bản server/client giống hệt nhau',
+        fsK.readFileSync(path.join(__dirname, '..', 'server', 'keyMap.js'), 'utf8')
+          === fsK.readFileSync(path.join(__dirname, '..', 'client', 'keyMap.js'), 'utf8'));
     }
   } catch (e) {
     check('Test hoàn thành không lỗi', false, e.message);
