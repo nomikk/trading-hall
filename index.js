@@ -203,6 +203,7 @@ app.post('/set-display-name', async (req, res) => {
     return res.json({ ok: true, displayName: updated.display_name });
   } catch (e) {
     if (e.code === 'INVALID_NAME') return res.status(400).json({ error: e.message });
+    if (e.code === 'BAD_NAME') return res.status(400).json({ error: e.message });
     if (e.code === 'UNIQUE_NAME') return res.status(409).json({ error: 'Tên hiển thị này đã có người dùng, chọn tên khác' });
     if (e.code === 'ALREADY_SET') return res.status(409).json({ error: 'Tài khoản đã có tên hiển thị và không đổi được' });
     console.error('[set-display-name] lỗi:', e.message);

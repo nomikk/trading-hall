@@ -75,6 +75,10 @@
 //     localStorage; mở trang khôi phục qua GET /me (token sai/hết hạn ->
 //     401); đăng xuất xóa bản lưu. Production /me trên server chính +
 //     khẳng định tĩnh luồng client.
+// 27) Bộ lọc tên NHẸ (09/12/2026): chuẩn hóa (thường + bỏ dấu + bỏ ngăn
+//     cách) -> chặn giả danh (admin/mod/quantrí/nomikk/may...) và tục tĩu
+//     thường quy ở username bot + tên hiển thị web; từ ngắn 'mod'/'may'
+//     so theo token; tài khoản đã tồn tại không bị quét ngược.
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -3166,6 +3170,59 @@ async function main() {
         !/localStorage\.setItem\([^)]*pass/i.test(mainR));
       check('Remember client: luật cũ "mỗi lần mở trang đăng nhập lại" đã gỡ khỏi boot',
         !mainR.includes('Không lưu phiên: mỗi lần mở trang đều phải đăng nhập lại'));
+    }
+
+    // --- 27) Bộ lọc tên nhẹ: unit nameFilter + tích hợp dbAccounts ---
+    {
+      const nf = require('../server/nameFilter');
+      check('NameFilter: "Admin123" -> reserved (hạ chữ thường trước khi so)',
+        nf.checkName('Admin123').reason === 'reserved');
+      check('NameFilter: biến thể ngăn cách/dấu "Àd.mín" -> reserved',
+        nf.checkName('Àd.mín').reason === 'reserved');
+      check('NameFilter: giả chủ sảnh "nomikk_fake" -> reserved',
+        nf.checkName('nomikk_fake').reason === 'reserved');
+      check('NameFilter: "Quan Tri Vien" (bỏ dấu -> quantri) -> reserved',
+        nf.checkName('Quan Tri Vien').reason === 'reserved');
+      check('NameFilter: giả NPC — tên "Mây" -> reserved; "Maya" -> ok (từ ngắn so token)',
+        nf.checkName('Mây').reason === 'reserved' && nf.checkName('Maya').ok === true);
+      check('NameFilter: "mod" -> reserved; "modz_pro" -> ok (từ ngắn so token)',
+        nf.checkName('mod').reason === 'reserved' && nf.checkName('modz_pro').ok === true);
+      check('NameFilter: tục có dấu "Địt Mẹ" -> profanity; không dấu "ditme123" -> profanity',
+        nf.checkName('Địt Mẹ').reason === 'profanity' && nf.checkName('ditme123').reason === 'profanity');
+      check('NameFilter: tên hợp lệ "tiendzpro" + "anh_tuan_99" -> ok',
+        nf.checkName('tiendzpro').ok === true && nf.checkName('anh_tuan_99').ok === true);
+      const { createDb: mkDbF } = require('../server/db');
+      const { createDbAccounts: mkAccF } = require('../server/dbAccounts');
+      const fdb = mkDbF({ forceMemory: true });
+      await fdb.init();
+      const fa = mkAccF(fdb);
+      const cA = await fa.checkChosenUsername('admin123');
+      check('NameFilter bot: username "admin123" (đúng định dạng) -> reason=reserved + gợi ý sạch bộ lọc',
+        !cA.ok && cA.reason === 'reserved' && !!cA.suggestion && nf.checkName(cA.suggestion).ok,
+        JSON.stringify(cA));
+      const cB = await fa.checkChosenUsername('ditme_xyz');
+      check('NameFilter bot: username tục -> reason=profanity + gợi ý sạch bộ lọc',
+        !cB.ok && cB.reason === 'profanity' && !!cB.suggestion && nf.checkName(cB.suggestion).ok,
+        JSON.stringify(cB));
+      const cC = await fa.checkChosenUsername('tiendzpro');
+      check('NameFilter bot: username hợp lệ "tiendzpro" -> ok', cC.ok === true && cC.username === 'tiendzpro');
+      const regF = await fa.registerWithCredentials(666001, 'filter_user', 'filter_user', 'matkhau123');
+      let codeF1 = '';
+      try { await fa.setDisplayName(regF.account.id, 'Nomikk'); } catch (e) { codeF1 = e.code; }
+      check('NameFilter web: đặt tên hiển thị giả chủ sảnh "Nomikk" -> BAD_NAME', codeF1 === 'BAD_NAME', codeF1);
+      let codeF2 = '';
+      try { await fa.setDisplayName(regF.account.id, 'Địt Mẹ'); } catch (e) { codeF2 = e.code; }
+      check('NameFilter web: đặt tên hiển thị tục (có dấu) -> BAD_NAME', codeF2 === 'BAD_NAME', codeF2);
+      const namedF = await fa.setDisplayName(regF.account.id, 'Tiến Dz Pro');
+      check('NameFilter web: tên hiển thị hợp lệ "Tiến Dz Pro" -> đặt được',
+        namedF.display_name === 'Tiến Dz Pro');
+      // Không quét ngược: dữ liệu cũ ghi thẳng qua adapter (như tài khoản
+      // tồn tại từ trước bộ lọc) -> tài khoản vẫn đăng nhập bình thường.
+      const regOld = await fa.registerWithCredentials(666002, 'old_timer', 'old_timer', 'matkhau123');
+      await fdb.setDisplayName(regOld.account.id, 'Admin Xưa', 'admin xưa');
+      const vOldF = await fa.verifyLogin('old_timer', 'matkhau123');
+      check('NameFilter: tài khoản ĐÃ TỒN TẠI không bị quét ngược (vẫn đăng nhập được)',
+        !!vOldF && vOldF.displayName === 'Admin Xưa');
     }
   } catch (e) {
     check('Test hoàn thành không lỗi', false, e.message);

@@ -16,6 +16,7 @@
 //  test1..test5) — tập RESERVED luôn bị coi là đã chiếm.
 const crypto = require('crypto');
 const { hashPassword, verifyPassword, createDbSession, RESERVED_USERNAMES } = require('./accounts');
+const nameFilter = require('./nameFilter');
 
 const PASSWORD_ALPHABET = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // bỏ 0 O 1 l I
 const PASSWORD_LENGTH = 12;
@@ -73,15 +74,29 @@ function suggestUsername(raw, taken) {
   return base;
 }
 
+// Gợi ý cho tên bị BỘ LỌC chặn: biến thể thêm số VẪN dính mẫu cấm (so khớp
+// "chứa" — 'admin123' thêm số vẫn chứa 'admin') nên rơi về mẫu trung tính
+// 'thanhvien' + hậu tố số tới khi vừa sạch bộ lọc vừa chưa bị đánh dấu taken.
+function suggestionAvoidingFilter(raw, taken) {
+  const s = suggestUsername(raw, taken);
+  if (nameFilter.checkName(s).ok) return s;
+  for (let i = 0; i < 1000; i++) {
+    const cand = i === 0 ? 'thanhvien' : `thanhvien${i + 1}`;
+    if (nameFilter.checkName(cand).ok && !(taken && taken.has(cand))) return cand;
+  }
+  return 'thanhvien';
+}
+
 function createDbAccounts(db) {
   async function isUsernameTaken(loginUsername) {
     if (RESERVED_USERNAMES.has(loginUsername)) return true;
     return !!(await db.getAccountByUsername(loginUsername));
   }
 
-  // Kiểm tra tên đăng nhập TỰ CHỌN: định dạng -> danh sách cấm -> đã dùng.
+  // Kiểm tra tên đăng nhập TỰ CHỌN: định dạng -> danh sách cấm cứng ->
+  // BỘ LỌC TÊN (giả danh/tục tĩu) -> đã dùng.
   // Trả { ok:true, username } hoặc { ok:false, reason, suggestion } với
-  // reason: 'length' | 'case' | 'chars' | 'reserved' | 'taken'.
+  // reason: 'length' | 'case' | 'chars' | 'reserved' | 'profanity' | 'taken'.
   async function checkChosenUsername(raw) {
     const v = validateUsernameFormat(raw);
     if (!v.ok) {
@@ -90,6 +105,13 @@ function createDbAccounts(db) {
     }
     if (RESERVED_USERNAMES.has(v.username)) {
       return { ok: false, reason: 'reserved', suggestion: suggestUsername(v.username + '_x', new Set([v.username])) };
+    }
+    const filt = nameFilter.checkName(v.username);
+    if (!filt.ok) {
+      return {
+        ok: false, reason: filt.reason,
+        suggestion: suggestionAvoidingFilter(v.username, new Set([v.username])),
+      };
     }
     if (await db.getAccountByUsername(v.username)) {
       // Gợi ý biến thể còn TRỐNG thật: thử base+2, base+3... tra DB từng cái.
@@ -137,9 +159,11 @@ function createDbAccounts(db) {
   async function pickLoginUsername(tgId, tgUsername) {
     const s = sanitizeTgUsername(tgUsername);
     if (s) {
-      if (!(await isUsernameTaken(s))) return s;
+      // Tên Telegram dính bộ lọc (giả danh/tục) cũng coi như không dùng
+      // được -> rơi xuống phương án 'khach...' như khi bị trùng.
+      if (nameFilter.checkName(s).ok && !(await isUsernameTaken(s))) return s;
       const alt = `${s}_${String(tgId).slice(-4)}`;
-      if (alt.length <= 32 && !(await isUsernameTaken(alt))) return alt;
+      if (alt.length <= 32 && nameFilter.checkName(alt).ok && !(await isUsernameTaken(alt))) return alt;
     }
     let base = 'khach' + String(tgId).slice(0, 10);
     if (!(await isUsernameTaken(base))) return base;
@@ -208,11 +232,21 @@ function createDbAccounts(db) {
 
   // Đặt tên hiển thị — BẤT BIẾN: db.setDisplayName chỉ thành công khi tên
   // đang NULL; đã có tên thì ném ALREADY_SET, tầng nào cũng không sửa được.
+  // Qua thêm BỘ LỌC TÊN ở server (kiểm tra chính ở đây, client không tự
+  // quyết): giả danh -> BAD_NAME với câu báo riêng, tục tĩu -> BAD_NAME.
   async function setDisplayName(accountId, rawName) {
     const name = cleanDisplayName(rawName);
     if (!name) {
       const e = new Error('Tên không hợp lệ: 3–20 ký tự, chỉ chữ, số và khoảng trắng');
       e.code = 'INVALID_NAME';
+      throw e;
+    }
+    const filt = nameFilter.checkName(name);
+    if (!filt.ok) {
+      const e = new Error(filt.reason === 'reserved'
+        ? 'Tên này dễ gây nhầm lẫn với quản trị viên hoặc nhân vật của sảnh — chọn tên khác nhé'
+        : 'Tên này chứa từ không phù hợp — chọn tên khác nhé');
+      e.code = 'BAD_NAME';
       throw e;
     }
     return db.setDisplayName(accountId, name, displayNameNorm(name));
@@ -224,6 +258,7 @@ function createDbAccounts(db) {
     checkChosenUsername, registerWithCredentials, setPasswordByTelegram,
     _generatePassword: generatePassword, _cleanDisplayName: cleanDisplayName,
     _validateUsernameFormat: validateUsernameFormat, _suggestUsername: suggestUsername,
+    _suggestionAvoidingFilter: suggestionAvoidingFilter,
   };
 }
 

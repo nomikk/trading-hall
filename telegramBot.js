@@ -36,6 +36,7 @@ const USERNAME_REASON_TEXT = {
   case: 'Tên đăng nhập chỉ dùng chữ THƯỜNG (không viết hoa).',
   chars: 'Tên đăng nhập chỉ gồm chữ thường, số và dấu gạch dưới _ (không dấu, không khoảng trắng).',
   reserved: 'Tên này dành riêng cho hệ thống, không dùng được.',
+  profanity: 'Tên này chứa từ không phù hợp, chọn tên khác nhé.',
   taken: 'Tên này đã có người khác dùng rồi.',
 };
 
