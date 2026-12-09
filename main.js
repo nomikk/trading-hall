@@ -2311,7 +2311,7 @@ document.getElementById('tp-buy').addEventListener('click', () => sendOrder('BUY
 document.getElementById('tp-sell').addEventListener('click', () => sendOrder('SELL'));
 document.getElementById('tp-reset').addEventListener('click', () => { if (room) room.send('resetPaper', {}); });
 
-let myCanTrade = false;   // từ response /login (true chỉ với tài khoản DB)
+let myCanTrade = false;   // từ response /login (true với tài khoản DB + admin)
 let myPaper = null;       // { balance, pnl, floating } — sổ paper của mình
 let myPositions = [];     // vị thế của mình (server gửi qua trade:positions)
 let myPending = [];       // lệnh chờ Limit của mình (server gửi qua trade:pending)
@@ -2502,8 +2502,9 @@ function updateSlTpPreview() {
   box.append(mk('Nếu BUY:', 'buy', 'BUY'), mk('Nếu SELL:', 'sell', 'SELL'));
 }
 
-// Áp quyền trade lên panel: tài khoản DB -> ẩn Pro toggle + Reset (không
-// thuộc sổ của họ), mở mọi nút; tài khoản khác -> khóa như trạng thái tắt.
+// Áp quyền trade lên panel: tài khoản có sổ paper (DB + admin) -> ẩn Pro
+// toggle + Reset (không thuộc sổ của họ), mở mọi nút; tài khoản khác ->
+// khóa như trạng thái tắt.
 function applyTradePerm() {
   const off = !myCanTrade;
   document.getElementById('tp-off').style.display = off ? 'block' : 'none';

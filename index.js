@@ -44,8 +44,9 @@ app.post('/login', async (req, res) => {
     return res.status(400).json({ error: 'Dữ liệu đăng nhập không hợp lệ' });
   }
   const hard = accounts.login(username, password);
-  // canTrade: chỉ tài khoản DB (Telegram) được giao dịch paper.
-  if (hard) return res.json({ ...hard, canTrade: false });
+  // canTrade: tài khoản DB (Telegram) + ADMIN được giao dịch paper (admin
+  // dùng sổ bền khóa theo dòng bóng trong bảng accounts — adminPaper.js).
+  if (hard) return res.json({ ...hard, canTrade: hard.role === 'admin' });
   try {
     const viaDb = await dbAccounts.verifyLogin(username, password);
     if (viaDb) {

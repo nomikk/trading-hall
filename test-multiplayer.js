@@ -61,6 +61,11 @@
 //     (chung cho Enter + nút Gửi) kéo focus về ô nhập ngay sau khi gửi;
 //     đường cooldown khôi phục nội dung + giữ focus; khẳng định tĩnh:
 //     node ô nhập không bị thay mới trong đường gửi.
+// 24) Paper trading cho ADMIN (Diego mở quyền 09/12/2026): dòng "bóng"
+//     trong bảng accounts (adminPaper) + sổ bền như tài khoản DB — unit
+//     idempotent/sống qua instance mới + production server10 (admin đặt/
+//     đóng lệnh được qua cổng quyền, khách vãng lai vẫn bị từ chối;
+//     cần env HALL_ADMIN_PASSWORD).
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -2947,6 +2952,135 @@ async function main() {
       } finally {
         server9.kill('SIGTERM');
         tgMock9.close();
+      }
+    }
+
+    // --- 24) Paper trading cho ADMIN: dòng bóng + sổ bền (unit) ---
+    {
+      const { createDb: mkDbA } = require('../server/db');
+      const { createPaperLedger: mkLedgerA } = require('../server/paperLedger');
+      const { createDbAccounts: mkAccA } = require('../server/dbAccounts');
+      const adminPaper = require('../server/adminPaper');
+      const adb = mkDbA({ forceMemory: true });
+      await adb.init();
+      const a1 = await adminPaper.ensureAdminAccount(adb);
+      check('AdminPaper unit: dựng được dòng bóng admin (login_username=admin, id nguyên)',
+        !!a1 && a1.login_username === 'admin' && Number.isInteger(a1.id), a1 ? `id=${a1.id}` : 'null');
+      const a2 = await adminPaper.ensureAdminAccount(adb);
+      check('AdminPaper unit: gọi lại -> CÙNG dòng (idempotent, không tạo trùng)',
+        !!a2 && a2.id === a1.id);
+      check('AdminPaper unit: dòng bóng có tên hiển thị để bảng PnL JOIN được',
+        typeof a1.display_name === 'string' && a1.display_name.length > 0, `name=${a1.display_name}`);
+      const ledA1 = mkLedgerA(adb);
+      const acctA = await ledA1.ensure(a1.id);
+      check('AdminPaper unit: sổ admin khởi tạo 500, PnL 0',
+        acctA.balance === 500 && ledA1.pnlOf(acctA) === 0);
+      await ledA1.applyTrade(a1.id, -120);
+      // Instance ledger MỚI trên cùng db = mô phỏng server restart đọc lại.
+      const ledA2 = mkLedgerA(adb);
+      const rereadA = await ledA2.get(a1.id);
+      check('AdminPaper unit: sổ sống qua "restart" (instance mới đọc lại số dư 380)',
+        !!rereadA && rereadA.balance === 380, rereadA ? `balance=${rereadA.balance}` : 'mất sổ');
+      const boardA = await ledA2.board();
+      check('AdminPaper unit: bảng PnL toàn sảnh có dòng admin (PnL -120, kèm tên)',
+        boardA.some((r) => r.name === a1.display_name && r.balance === 380 && r.pnl === -120),
+        JSON.stringify(boardA));
+      const vShadow = await mkAccA(adb).verifyLogin('admin', 'bat-ky-mat-khau-nao');
+      check('AdminPaper unit: verifyLogin qua dòng bóng luôn null (mật khẩu dòng bóng không dùng được)',
+        vShadow === null);
+    }
+
+    // --- 24b) Production server10: admin trade được, khách bị từ chối ---
+    {
+      const ADMIN_PW10 = process.env.HALL_ADMIN_PASSWORD;
+      if (!ADMIN_PW10) {
+        console.log('SKIP  Server10 admin trade (thiếu env HALL_ADMIN_PASSWORD)');
+      } else {
+        const PORT10 = 2591;
+        const BASE10 = `http://localhost:${PORT10}`;
+        const server10 = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+          env: { ...process.env, PORT: String(PORT10) },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        server10.stderr.on('data', (d) => process.stderr.write('[server10-err] ' + d));
+        try {
+          await (async () => {
+            const start = Date.now();
+            for (;;) {
+              try { const r = await fetch(`${BASE10}/health`); if (r.ok) return; } catch {}
+              if (Date.now() - start > 15000) throw new Error('Server10 không lên sau 15s');
+              await sleep(300);
+            }
+          })();
+          const login10 = async (username, password) => {
+            const r = await fetch(`${BASE10}/login`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ username, password }),
+            });
+            return { status: r.status, body: await r.json().catch(() => ({})) };
+          };
+          const lgAdmin10 = await login10('admin', ADMIN_PW10);
+          check('Server10: /login admin -> 200 + canTrade=true',
+            lgAdmin10.status === 200 && lgAdmin10.body.canTrade === true,
+            `status=${lgAdmin10.status}, canTrade=${lgAdmin10.body.canTrade}`);
+          const lgGuest10 = await login10('test5', 'test5');
+          check('Server10: /login khách vãng lai -> canTrade=false',
+            lgGuest10.status === 200 && lgGuest10.body.canTrade === false);
+          const roomAd = await new Client(`ws://localhost:${PORT10}`)
+            .joinOrCreate('hall', { token: lgAdmin10.body.token });
+          const roomG5 = await new Client(`ws://localhost:${PORT10}`)
+            .joinOrCreate('hall', { token: lgGuest10.body.token });
+          let acctAd = null, posAd = null, errAd = null, errG5 = null, posG5 = null;
+          roomAd.onMessage('trade:account', (m) => { acctAd = m; });
+          roomAd.onMessage('trade:positions', (m) => { posAd = m; });
+          roomAd.onMessage('tradeError', (m) => { errAd = m; });
+          roomG5.onMessage('tradeError', (m) => { errG5 = m; });
+          roomG5.onMessage('trade:positions', (m) => { posG5 = m; });
+          const gotAcctAd = await waitFor(() => acctAd, 10000, 'admin nhận trade:account').catch(() => null);
+          check('Server10: admin vào sảnh -> nhận sổ paper bền (balance 500)',
+            !!gotAcctAd && gotAcctAd.balance === 500 && gotAcctAd.pnl === 0,
+            gotAcctAd ? `balance=${gotAcctAd.balance}` : 'không nhận được');
+          // Nhãn PnL trên đầu admin: player state của admin có pnl=0 và
+          // tên 'nomikk' — khách nhìn thấy trong state dùng chung.
+          const px10 = await waitFor(() => (roomAd.state.priceXAU > 0 ? roomAd.state.priceXAU : null),
+            60000, 'giá XAUUSD thật nạp lên (server10)').catch(() => null);
+          check('Server10: giá XAUUSD (feed) đã có để trade', !!px10, `price=${px10}`);
+          if (px10) {
+            roomG5.send('placeOrder', { symbol: 'XAUUSD', side: 'BUY', lots: 0.01 });
+            const gErr10 = await waitFor(() => errG5, 8000, 'khách nhận tradeError (server10)').catch(() => null);
+            check('Server10: khách vãng lai đặt lệnh -> server từ chối "Giao dịch đang tạm tắt"',
+              !!gErr10 && gErr10.msg === 'Giao dịch đang tạm tắt', gErr10 ? gErr10.msg : 'không có lỗi');
+            await sleep(500);
+            check('Server10: khách bị từ chối -> không nhận vị thế nào',
+              !posG5 || posG5.positions.length === 0);
+            roomAd.send('placeOrder', { symbol: 'XAUUSD', side: 'BUY', lots: 0.01 });
+            const gotPosAd = await waitFor(() => (posAd && posAd.positions.length === 1 ? posAd : null),
+              10000, 'admin có 1 vị thế').catch(() => null);
+            check('Server10: ADMIN đặt lệnh market ĐƯỢC qua cổng quyền (1 vị thế)',
+              !!gotPosAd && !errAd, errAd ? errAd.msg : '');
+            const inState10 = await waitFor(() => {
+              let f = null;
+              roomG5.state.positions.forEach((p) => {
+                if (String(p.id).startsWith('db') && p.owner === 'nomikk') f = p;
+              });
+              return f;
+            }, 10000, 'vị thế admin hiện trong state dùng chung').catch(() => null);
+            check('Server10: vị thế admin hiện trong state chung với owner=nomikk (khách cũng thấy)',
+              !!inState10, inState10 ? `id=${inState10.id}` : 'không thấy');
+            if (gotPosAd) {
+              const tid10 = gotPosAd.positions[0].id;
+              posAd = null;
+              roomAd.send('closePosition', { id: tid10 });
+              const posEmptyAd = await waitFor(() => (posAd && posAd.positions.length === 0 ? posAd : null),
+                10000, 'admin đóng hết vị thế').catch(() => null);
+              check('Server10: admin đóng vị thế của mình được', !!posEmptyAd);
+            }
+          }
+          await roomAd.leave();
+          await roomG5.leave();
+        } finally {
+          server10.kill('SIGTERM');
+        }
       }
     }
   } catch (e) {
