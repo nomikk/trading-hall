@@ -40,6 +40,14 @@
 //     đúng/sai phía, quy đổi PnL từ giá kích hoạt, khớp đúng giá, hủy đúng
 //     chủ, khôi phục sau restart, khách bị từ chối); CSS chặn bôi chọn
 //     toàn UI trừ input/textarea.
+// 20) Bảng thông báo (09/12/2026): box NỘI QUY dùng đúng hằng số
+//     REMINDER_TEXT của tin chat hệ thống; điểm danh dâng hương CHỈ tính
+//     tài khoản DB, unique theo (tài khoản, ngày VN) — dâng nhiều lần
+//     cùng ngày chỉ 1 điểm danh; streak ngày liên tiếp (hôm nay chưa
+//     dâng thì neo hôm qua); xếp hạng hôm nay (streak giảm dần, hòa ->
+//     điểm danh sớm hơn) + streak (hòa -> đã điểm danh hôm nay trước);
+//     production qua server 8 (mở bảng chọn không khấn -> không log;
+//     tài khoản cứng khấn -> không log; DB khấn 3 lần -> 1 điểm danh).
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -329,6 +337,75 @@ async function main() {
     check('Trợ cấp DB: rơi < $10 LẦN 2 trong cùng ngày -> KHÔNG cấp nữa (rescue=null, số dư giữ nguyên sau lỗ)',
       wClose2.rescue === null && wAfter2.balance === 3,
       `balance=${wAfter2.balance}, rescue=${JSON.stringify(wClose2.rescue)}`);
+  }
+
+  // --- Bảng thông báo: nội quy + điểm danh dâng hương (unit thuần) ---
+  {
+    const { REMINDER_TEXT: RTU } = require('../server/chatStore');
+    check('Nội quy: hằng số REMINDER_TEXT khớp từng ký tự với câu Diego chốt',
+      RTU === '🌿 Nhắc nhẹ: sảnh này chỉ là nơi chơi đùa vui vẻ, không mang ý nghĩa đầu tư hay tài chính. Nếu bạn không chấp nhận điều đó, xin vui lòng rời khỏi đây.');
+    const IB = require('../server/incenseBoard');
+    // vnTs(d, h, m): ngày d tháng 12/2026 lúc h:m GIỜ VIỆT NAM.
+    const vnTs = (d, h, m = 0) => Date.UTC(2026, 11, d, h - 7, m);
+    const NOW9 = vnTs(9, 10); // 10:00 VN ngày 09/12/2026
+    check('Điểm danh: 23:59 VN thuộc ngày VN đó, 00:01 VN đã sang ngày mới',
+      IB.dayKeyOf(vnTs(8, 23, 59)) === '2026-12-08' && IB.dayKeyOf(vnTs(9, 0, 1)) === '2026-12-09',
+      `${IB.dayKeyOf(vnTs(8, 23, 59))} / ${IB.dayKeyOf(vnTs(9, 0, 1))}`);
+    const L9 = (account_id, name, ts) => ({ account_id, name, ts });
+    const logs9 = [
+      L9(1, 'An', vnTs(9, 8)), L9(1, 'An', vnTs(9, 9)), L9(1, 'An', vnTs(9, 20)),
+      L9(2, 'Binh', vnTs(7, 9)), L9(2, 'Binh', vnTs(8, 9)), L9(2, 'Binh', vnTs(9, 9)),
+      L9(7, 'Giang', vnTs(7, 10)), L9(7, 'Giang', vnTs(8, 10)), L9(7, 'Giang', vnTs(9, 7, 30)),
+      L9(3, 'Cuong', vnTs(7, 9)), L9(3, 'Cuong', vnTs(9, 11)),
+      L9(4, 'Dung', vnTs(7, 9)), L9(4, 'Dung', vnTs(8, 9)),
+      L9(6, 'Ha', vnTs(8, 12)), L9(6, 'Ha', vnTs(9, 10)),
+      L9(8, 'Khanh', vnTs(8, 8)), L9(8, 'Khanh', vnTs(9, 6, 30)),
+      L9(5, 'Em', vnTs(6, 9)), L9(5, 'Em', vnTs(7, 9)),
+    ];
+    const B9 = IB.buildBoards(logs9, NOW9);
+    check('Điểm danh: dâng 3 lần cùng ngày -> bảng hôm nay chỉ 1 dòng, streak chỉ tính 1 ngày, giờ lấy lần đầu',
+      B9.today.filter((r) => r.accountId === 1).length === 1 && B9.stats.get(1).streak === 1
+        && B9.today.find((r) => r.accountId === 1).firstTs === vnTs(9, 8));
+    check('Streak: 3 ngày liên tiếp -> 3; đứt 1 ngày -> 1; hôm nay chưa dâng nhưng hôm qua có -> streak vẫn sống (2)',
+      B9.stats.get(2).streak === 3 && B9.stats.get(3).streak === 1 && B9.stats.get(4).streak === 2,
+      `s2=${B9.stats.get(2).streak}, s3=${B9.stats.get(3).streak}, s4=${B9.stats.get(4).streak}`);
+    check('Streak: lần điểm danh cuối cách 2 ngày -> streak 0, vắng mặt ở cả 2 bảng',
+      B9.stats.get(5).streak === 0 && !B9.today.some((r) => r.accountId === 5)
+        && !B9.streaks.some((r) => r.accountId === 5));
+    check('Bảng hôm nay: xếp streak giảm dần, hòa -> điểm danh hôm nay sớm hơn đứng trước',
+      JSON.stringify(B9.today.map((r) => r.name)) === JSON.stringify(['Giang', 'Binh', 'Khanh', 'Ha', 'An', 'Cuong']),
+      B9.today.map((r) => r.name).join('|'));
+    check('Bảng streak: hòa streak -> đã điểm danh hôm nay (sớm hơn) trước, chưa điểm danh hôm nay xếp sau',
+      JSON.stringify(B9.streaks.map((r) => r.name)) === JSON.stringify(['Giang', 'Binh', 'Khanh', 'Ha', 'Dung', 'An', 'Cuong']),
+      B9.streaks.map((r) => r.name).join('|'));
+    // Adapter: ghi log incense + tên hiển thị + xóa tài khoản dọn log
+    const { createDb: mkDbN } = require('../server/db');
+    const { createDbAccounts: mkAccN } = require('../server/dbAccounts');
+    const idb = mkDbN({ forceMemory: true });
+    await idb.init();
+    const ia = mkAccN(idb);
+    const ir = await ia.registerWithCredentials(777001, 'inc_user', 'inc_user', 'incpass1');
+    const iid = ir.account.id;
+    await idb.addIncenseLog(iid, vnTs(9, 8));
+    await idb.addIncenseLog(iid, vnTs(9, 9));
+    let ilogs = await idb.listIncenseLogs();
+    check('Adapter incense: ghi được log, chưa đặt tên -> tên lấy login_username',
+      ilogs.length === 2 && ilogs[0].name === 'inc_user' && ilogs[0].ts === vnTs(9, 8),
+      `logs=${ilogs.length}`);
+    await ia.setDisplayName(iid, 'Inc User');
+    ilogs = await idb.listIncenseLogs();
+    check('Adapter incense: sau khi đặt tên hiển thị -> log mang tên hiển thị', ilogs[0].name === 'Inc User');
+    await idb.deleteAccount(iid);
+    ilogs = await idb.listIncenseLogs();
+    check('Adapter incense: xóa tài khoản -> log dâng hương bị dọn sạch', ilogs.length === 0);
+    // Client tĩnh: overlay + box nội quy + điểm E của bảng thông báo
+    const fsN = require('fs');
+    const htmlN = fsN.readFileSync(path.join(__dirname, '..', 'client', 'index.html'), 'utf8');
+    const mainN = fsN.readFileSync(path.join(__dirname, '..', 'client', 'main.js'), 'utf8');
+    check('Client: có overlay bảng thông báo + box "NỘI QUY SẢNH"',
+      htmlN.includes('id="notice-overlay"') && htmlN.includes('NỘI QUY SẢNH'));
+    check('Client: điểm tương tác E "notice" + gửi notice:get + nhận notice:data',
+      mainN.includes("type: 'notice'") && mainN.includes("room.send('notice:get'") && mainN.includes("'notice:data'"));
   }
 
   const server = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
@@ -2346,6 +2423,159 @@ async function main() {
       } finally {
         server7.kill('SIGTERM');
         tgMock7.close();
+      }
+    }
+
+    // --- Server 8: BẢNG THÔNG BÁO qua đường production (bot -> login ->
+    // join -> dâng hương -> notice:get): nội quy đúng hằng số; tài khoản
+    // cứng khấn KHÔNG log; mở bảng chọn không khấn KHÔNG log; tài khoản
+    // DB khấn 3 lần cùng ngày -> đúng 1 điểm danh, streak 1 ---
+    {
+      const PORT8 = 2587, TGPORT8 = 2588;
+      const BASE8 = `http://localhost:${PORT8}`;
+      const tgCalls8 = [];
+      const tgMock8 = http.createServer((rq, rs) => {
+        let buf = '';
+        rq.on('data', (c) => { buf += c; });
+        rq.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(buf || '{}'); } catch { /* bỏ qua */ }
+          const m = /\/bot[^/]+\/(\w+)/.exec(rq.url || '');
+          tgCalls8.push({ method: m ? m[1] : '?', body });
+          rs.writeHead(200, { 'Content-Type': 'application/json' });
+          rs.end(JSON.stringify({ ok: true, result: true }));
+        });
+      });
+      await new Promise((r) => tgMock8.listen(TGPORT8, r));
+      const server8 = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+        env: {
+          ...process.env, PORT: String(PORT8),
+          TELEGRAM_BOT_TOKEN: 'TESTTOKEN888', TELEGRAM_API_BASE: `http://localhost:${TGPORT8}`,
+          HALL_TEST_TG: '1', PUBLIC_BASE_URL: BASE8, INCENSE_COOLDOWN_MS: '300',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      server8.stderr.on('data', (d) => process.stderr.write('[server8-err] ' + d));
+      try {
+        await (async () => {
+          const start = Date.now();
+          for (;;) {
+            try { const r = await fetch(`${BASE8}/health`); if (r.ok) return; } catch {}
+            if (Date.now() - start > 15000) throw new Error('Server8 không lên sau 15s');
+            await sleep(300);
+          }
+        })();
+        const { REMINDER_TEXT: RT8 } = require('../server/chatStore');
+        const wh8 = tgCalls8.find((c) => c.method === 'setWebhook');
+        const secret8 = wh8 && wh8.body.secret_token;
+        let seq8 = 400;
+        const sendUpd8 = async (text, tgId, tgUser) => {
+          await fetch(`${BASE8}/telegram/webhook`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': secret8 },
+            body: JSON.stringify({
+              update_id: Math.floor(Math.random() * 1e9),
+              message: {
+                message_id: ++seq8, from: { id: tgId, username: tgUser },
+                chat: { id: tgId, type: 'private' }, text,
+              },
+            }),
+          });
+        };
+        await sendUpd8('/start', 888999000, 'note_user');
+        await sendUpd8('note_user', 888999000, 'note_user');
+        await sendUpd8('notepass1', 888999000, 'note_user');
+        await sendUpd8('notepass1', 888999000, 'note_user');
+        const login8 = async (username, password) => {
+          const r = await fetch(`${BASE8}/login`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password }),
+          });
+          return { status: r.status, body: await r.json().catch(() => ({})) };
+        };
+        const lgN = await login8('note_user', 'notepass1');
+        const snN = await fetch(`${BASE8}/set-display-name`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': lgN.body.token },
+          body: JSON.stringify({ name: 'Note User' }),
+        });
+        check('Server8: tài khoản DB đăng ký qua bot + đặt tên xong', snN.status === 200, `status=${snN.status}`);
+        const lgH8 = await login8('test1', 'test1');
+        const clientN = new Client(`ws://localhost:${PORT8}`);
+        const roomN = await clientN.joinOrCreate('hall', { token: lgN.body.token });
+        const clientH8 = new Client(`ws://localhost:${PORT8}`);
+        const roomH8 = await clientH8.joinOrCreate('hall', { token: lgH8.body.token });
+        let noticeN = null, noticeH = null;
+        roomN.onMessage('notice:data', (m) => { noticeN = m; });
+        roomH8.onMessage('notice:data', (m) => { noticeH = m; });
+        const evNames = [];
+        roomH8.onMessage('incense:event', (m) => { evNames.push(m.displayName); });
+        // 1) Tài khoản CỨNG (test1) dâng hương bình thường nhưng KHÔNG log
+        roomH8.send('move', { x: 0, y: 0, z: 15.2, rotY: 0, anim: 'idle', sitId: '' });
+        await sleep(500);
+        roomH8.send('incense:offer', {});
+        const evLegacy = await waitFor(() => evNames.find((n) => n === 'Khách vãng lai 1'), 8000, 'event khấn của test1').catch(() => null);
+        check('Server8: tài khoản cứng dâng hương -> vẫn có incense:event', !!evLegacy);
+        roomH8.send('move', { x: -14.6, y: 0, z: 15.5, rotY: 0, anim: 'idle', sitId: '' });
+        await sleep(500);
+        roomH8.send('notice:get', {});
+        const gotNoticeH = await waitFor(() => noticeH, 8000, 'test1 nhận notice:data').catch(() => null);
+        check('Bảng thông báo: nội quy trả về đúng hằng số REMINDER_TEXT từng ký tự',
+          !!gotNoticeH && gotNoticeH.rules === RT8);
+        check('Bảng thông báo: tài khoản cứng vừa khấn -> bảng hôm nay VẪN TRỐNG (không log), me=null',
+          !!gotNoticeH && (gotNoticeH.today || []).length === 0 && gotNoticeH.me === null,
+          gotNoticeH ? `today=${(gotNoticeH.today || []).length}` : 'không nhận được');
+        // 2) Tài khoản DB mở bảng chọn lời khấn nhưng KHÔNG khấn -> không log
+        roomN.send('move', { x: 0, y: 0, z: 15.2, rotY: 0, anim: 'idle', sitId: '' });
+        await sleep(500);
+        let panelData8 = null;
+        roomN.onMessage('incense:panelData', (m) => { panelData8 = m; });
+        roomN.send('incense:panel', {});
+        const gotPanel8 = await waitFor(() => panelData8, 8000, 'DB nhận incense:panelData').catch(() => null);
+        check('Server8: DB mở được bảng chọn lời khấn', !!gotPanel8 && !gotPanel8.error);
+        roomN.send('move', { x: -14.6, y: 0, z: 15.5, rotY: 0, anim: 'idle', sitId: '' });
+        await sleep(500);
+        roomN.send('notice:get', {});
+        const gotNoticeN1 = await waitFor(() => noticeN, 8000, 'DB nhận notice:data lần 1').catch(() => null);
+        check('Bảng thông báo: mở bảng chọn mà không khấn -> KHÔNG điểm danh (today trống, me chưa điểm danh)',
+          !!gotNoticeN1 && (gotNoticeN1.today || []).length === 0
+            && !!gotNoticeN1.me && gotNoticeN1.me.checkedToday === false && gotNoticeN1.me.streak === 0,
+          gotNoticeN1 ? `today=${(gotNoticeN1.today || []).length}` : 'không nhận được');
+        // 3) DB khấn THẬT 3 lần cùng ngày -> đúng 1 điểm danh, streak 1
+        roomN.send('move', { x: 0, y: 0, z: 15.2, rotY: 0, anim: 'idle', sitId: '' });
+        await sleep(500);
+        for (let i = 0; i < 3; i++) {
+          roomN.send('incense:offer', {});
+          await waitFor(() => evNames.filter((n) => n === 'Note User').length >= i + 1 ? true : null,
+            8000, `event khấn lần ${i + 1} của Note User`).catch(() => null);
+          await sleep(450); // cooldown test 300ms
+        }
+        noticeN = null;
+        roomN.send('move', { x: -14.6, y: 0, z: 15.5, rotY: 0, anim: 'idle', sitId: '' });
+        await sleep(500);
+        roomN.send('notice:get', {});
+        const gotNoticeN2 = await waitFor(() => noticeN, 8000, 'DB nhận notice:data lần 2').catch(() => null);
+        const myRow = gotNoticeN2 && (gotNoticeN2.today || []).find((r) => r.name === 'Note User');
+        check('Bảng thông báo: DB khấn 3 lần cùng ngày -> bảng hôm nay đúng 1 dòng của họ, streak 1, đánh dấu mine',
+          !!gotNoticeN2 && (gotNoticeN2.today || []).length === 1 && !!myRow
+            && myRow.streak === 1 && myRow.mine === true && typeof myRow.firstTs === 'number',
+          gotNoticeN2 ? `today=${JSON.stringify(gotNoticeN2.today)}` : 'không nhận được');
+        check('Bảng thông báo: dòng cá nhân (me) khớp — streak 1, đã điểm danh hôm nay; bảng streak có họ',
+          !!gotNoticeN2 && !!gotNoticeN2.me && gotNoticeN2.me.streak === 1 && gotNoticeN2.me.checkedToday === true
+            && (gotNoticeN2.streaks || []).some((r) => r.name === 'Note User' && r.streak === 1),
+          gotNoticeN2 ? `me=${JSON.stringify(gotNoticeN2.me)}` : 'không nhận được');
+        // 4) Đứng xa bảng -> server không trả dữ liệu
+        noticeN = null;
+        roomN.send('move', { x: 0, y: 0, z: 0, rotY: 0, anim: 'idle', sitId: '' });
+        await sleep(500);
+        roomN.send('notice:get', {});
+        await sleep(1200);
+        check('Bảng thông báo: đứng xa bảng -> không nhận notice:data', noticeN === null);
+        await roomN.leave();
+        await roomH8.leave();
+      } finally {
+        server8.kill('SIGTERM');
+        tgMock8.close();
       }
     }
   } catch (e) {

@@ -9,7 +9,7 @@ const { Room, ServerError } = require('colyseus');
 const { Schema, MapSchema, ArraySchema, defineTypes } = require('@colyseus/schema');
 const { Feed } = require('./feed');
 const { createNpcs } = require('./npcSim');
-const { HALL, MAY, INCENSE, WELFARE } = require('./layout');
+const { HALL, MAY, INCENSE, WELFARE, NOTICE } = require('./layout');
 const { createMay } = require('./npcMay');
 const npcBridge = require('./npcBridge');
 const accounts = require('./accounts');
@@ -18,6 +18,7 @@ const { db } = require('./db');
 const paperLedger = require('./paperLedger');
 const { createTradeEngine } = require('./tradeEngine');
 const chatStore = require('./chatStore');
+const incenseBoard = require('./incenseBoard');
 const { PRAYER_COMMON, PRAYER_RARE, pRare } = require('./prayerMath');
 
 class Player extends Schema {}
@@ -384,6 +385,7 @@ class HallRoom extends Room {
     this.onMessage('incense:offer', (client, data) => {
       const p = this.state.players.get(client.sessionId);
       const username = this.sessionUser.get(client.sessionId);
+      const acc = this.sessionAcc.get(client.sessionId);
       if (!p || !username) return;
       const d = Math.hypot(p.x - INCENSE.x, p.z - INCENSE.z);
       // Bán kính dâng hương 5.1m (Diego chốt tăng +50% từ 3.4m, 08/12) —
@@ -410,8 +412,56 @@ class HallRoom extends Room {
       }
       this.incenseLast.set(username, now);
       this.incensePanels.delete(username);
+      // Điểm danh dâng hương (bảng thông báo): nghi lễ THẬT SỰ bắt đầu ở
+      // đây (cùng thời điểm cooldown chạy) -> ghi 1 dòng log bền, CHỈ
+      // cho tài khoản DB. Mở bảng chọn mà không khấn không đi qua điểm
+      // này nên không tính. Tài khoản cứng dâng bình thường, không log.
+      if (acc && acc.isDb) {
+        db.addIncenseLog(acc.accountId).catch((e) =>
+          console.error('[incense] ghi log điểm danh lỗi:', e.message));
+      }
       const anim = data && data.anim === 'lay' ? 'lay' : 'vai';
       this.broadcast('incense:event', { sessionId: client.sessionId, displayName: p.name, anim, prayer });
+    });
+
+    // --- Bảng thông báo: box NỘI QUY + bảng điểm danh dâng hương ---
+    // Client đứng trước bảng gửi 'notice:get'; server kiểm khoảng cách
+    // rồi trả riêng 'notice:data': câu nội quy (đúng hằng số REMINDER_TEXT
+    // dùng cho tin chat hệ thống — MỘT nguồn duy nhất phía server, client
+    // chỉ hiển thị) + 2 bảng điểm danh (hôm nay / streak) tính từ
+    // incense_logs bởi incenseBoard (unique theo ngày VN). 'me' chỉ có
+    // với tài khoản DB; tài khoản cứng xem bảng bình thường, me = null.
+    this.onMessage('notice:get', async (client) => {
+      const p = this.state.players.get(client.sessionId);
+      const username = this.sessionUser.get(client.sessionId);
+      const acc = this.sessionAcc.get(client.sessionId);
+      if (!p || !username) return;
+      const d = Math.hypot(p.x - NOTICE.x, p.z - NOTICE.z);
+      if (d > 3.6) return;
+      try {
+        const logs = await db.listIncenseLogs();
+        const boards = incenseBoard.buildBoards(logs, Date.now());
+        let me = null;
+        if (acc && acc.isDb) {
+          const s = boards.stats.get(Number(acc.accountId));
+          me = s
+            ? { name: s.name, streak: s.streak, checkedToday: s.checkedToday, firstTs: s.firstTs }
+            : { name: p.name, streak: 0, checkedToday: false, firstTs: null };
+        }
+        const mark = (rows) => rows.map((r) => ({
+          name: r.name, streak: r.streak, firstTs: r.firstTs,
+          checkedToday: r.checkedToday,
+          mine: !!(acc && acc.isDb && r.accountId === Number(acc.accountId)),
+        }));
+        client.send('notice:data', {
+          rules: chatStore.REMINDER_TEXT,
+          today: mark(boards.today),
+          streaks: mark(boards.streaks),
+          me,
+        });
+      } catch (e) {
+        console.error('[notice] get lỗi:', e.message);
+      }
     });
 
     // --- Panel trợ cấp xã hội: phải đứng gần quầy (server tự kiểm tra) ---

@@ -91,6 +91,17 @@ const MIGRATIONS = [
      data TEXT NOT NULL,
      updated_at TIMESTAMPTZ DEFAULT now()
    )`,
+  // Log dâng hương của tài khoản DB (Diego chốt 09/12/2026): 1 dòng mỗi
+  // lần bắt đầu nghi lễ THẬT SỰ (sau khi chọn lời khấn, cùng lúc cooldown
+  // chạy). Bảng điểm danh trên bảng thông báo tính UNIQUE theo
+  // (account_id, ngày VN) từ log này — dâng nhiều lần cùng ngày chỉ tính
+  // 1 điểm danh. Tài khoản cứng không bao giờ có dòng ở đây.
+  `CREATE TABLE IF NOT EXISTS incense_logs (
+     id SERIAL PRIMARY KEY,
+     account_id INTEGER NOT NULL REFERENCES accounts(id),
+     created_at TIMESTAMPTZ DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_incense_logs_account ON incense_logs (account_id, created_at)`,
 ];
 
 const CHAT_KEEP = 200;
@@ -143,6 +154,15 @@ function normTrade(r) {
     closed_at: r.closed_at ? new Date(r.closed_at).getTime() : null,
     close_reason: r.close_reason || null,
     pnl: numOrNull(r.pnl),
+  };
+}
+
+function normIncense(r) {
+  if (!r) return null;
+  return {
+    account_id: Number(r.account_id),
+    name: r.display_name || r.login_username || '?',
+    ts: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
   };
 }
 
@@ -393,12 +413,32 @@ function createPgDb(connectionString) {
         [accountKey, JSON.stringify(data || {})],
       );
     },
+    // ---- Log dâng hương (điểm danh theo ngày VN — incenseBoard.js) ----
+    // tsMs tùy chọn: đường production để trống (DB tự now()); test truyền
+    // tay để dựng các mốc ngày/streak.
+    async addIncenseLog(accountId, tsMs) {
+      if (tsMs) {
+        await query('INSERT INTO incense_logs (account_id, created_at) VALUES ($1, to_timestamp($2 / 1000.0))',
+          [accountId, tsMs]);
+      } else {
+        await query('INSERT INTO incense_logs (account_id) VALUES ($1)', [accountId]);
+      }
+    },
+    // Toàn bộ log kèm tên hiển thị (chưa đặt tên -> login_username), cũ -> mới.
+    async listIncenseLogs() {
+      const rows = await query(
+        `SELECT l.account_id, l.created_at, a.display_name, a.login_username
+         FROM incense_logs l JOIN accounts a ON a.id = l.account_id
+         ORDER BY l.id ASC`);
+      return rows.map(normIncense);
+    },
     // Xóa tài khoản DB + toàn bộ dữ liệu gắn theo (admin dùng để reset cho
     // Diego test lại luồng bot). Chỉ xóa trong các bảng DB — tài khoản cứng
     // không nằm ở đây nên không bị ảnh hưởng.
     async deleteAccount(id) {
       const acc = await this.getAccountById(id);
       if (!acc) return false;
+      await query('DELETE FROM incense_logs WHERE account_id = $1', [id]);
       await query('DELETE FROM trades WHERE account_id = $1', [id]);
       await query('DELETE FROM paper_events WHERE account_id = $1', [id]);
       await query('DELETE FROM paper_accounts WHERE account_id = $1', [id]);
@@ -423,6 +463,7 @@ function createMemoryDb() {
   const events = [];         // paper_events rows (kèm _seq để sắp xếp)
   const chat = [];           // chat_messages rows (cũ -> mới), cắt ở CHAT_KEEP
   const npcMem = new Map();  // account_key -> object trí nhớ Mây (bản sao sâu)
+  const incense = [];        // incense_logs rows {account_id, ts} (cũ -> mới)
   let nextId = 1;
   let nextTradeId = 1;
   let nextChatId = 1;
@@ -604,12 +645,29 @@ function createMemoryDb() {
     async setNpcMemory(accountKey, data) {
       npcMem.set(accountKey, JSON.parse(JSON.stringify(data || {})));
     },
+    // ---- Log dâng hương (mô phỏng đúng interface bản pg) ----
+    async addIncenseLog(accountId, tsMs) {
+      incense.push({ account_id: Number(accountId), ts: tsMs || Date.now() });
+    },
+    async listIncenseLogs() {
+      return incense.map((r) => {
+        const acc = byId.get(r.account_id);
+        return {
+          account_id: r.account_id,
+          name: acc ? (acc.display_name || acc.login_username) : '?',
+          ts: r.ts,
+        };
+      });
+    },
     async deleteAccount(id) {
       const nid = Number(id);
       if (!byId.has(nid)) return false;
       byId.delete(nid);
       paper.delete(nid);
       npcMem.delete('db:' + nid);
+      for (let i = incense.length - 1; i >= 0; i--) {
+        if (incense[i].account_id === nid) incense.splice(i, 1);
+      }
       for (const [tid, t] of trades) if (t.account_id === nid) trades.delete(tid);
       for (let i = events.length - 1; i >= 0; i--) {
         if (events[i].account_id === nid) events.splice(i, 1);

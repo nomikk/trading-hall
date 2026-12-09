@@ -1360,6 +1360,10 @@ contact(MAY_POS.x, MAY_POS.z, 1.6, 1.6);
 // (khối "Khói hương" bên dưới); dâng hương thì khói bùng mạnh vài giây
 // (burst). Bản Points + ShaderMaterial cũ đã bỏ — bị báo lag trên iPhone.
 const INCENSE_POS = { x: 0, z: 16.6 };
+// Bảng thông báo trên tường trước phía tây (vật thể tại (-14.6, 3.55,
+// 17.85)); điểm đứng đọc ở trước bảng — PHẢI khớp NOTICE trong
+// server/layout.js (server kiểm khoảng cách khi nhận 'notice:get').
+const NOTICE_POS = { x: -14.6, z: 16.9 };
 let incenseNewStick = null;
 {
   const grp = new THREE.Group();
@@ -1841,6 +1845,7 @@ async function connect() {
     room.onMessage('incense:event', onIncenseEvent);
     room.onMessage('incense:panelData', onPrayerPanelData);
     room.onMessage('welfare:data', renderWelfare);
+    room.onMessage('notice:data', renderNotice);
     room.onMessage('welfare:notify', () => {
       showToast('🤝 Trợ cấp xã hội: số dư dưới $10 — đã cấp lại $500');
     });
@@ -1959,6 +1964,7 @@ const INTERACTABLES = [
   { type: 'may', x: MAY_POS.x, z: MAY_POS.z, label: '💬 E · Nói chuyện với Mây' },
   { type: 'incense', x: INCENSE_POS.x, z: INCENSE_POS.z, label: '🪔 E · Dâng hương', radius: 5.1 },
   { type: 'welfare', x: WELFARE_POS.x, z: WELFARE_POS.z, label: '🤝 E · Trợ cấp xã hội' },
+  { type: 'notice', x: NOTICE_POS.x, z: NOTICE_POS.z, label: '📋 E · Đọc bảng thông báo' },
 ];
 function nearestInteractable() {
   if (state.sitting) return { type: 'stand', label: '🚶 E · Đứng dậy' };
@@ -2240,6 +2246,7 @@ function closeLayers(except) {
   if (except !== 'shelf' && shelfOpen) closeShelf();
   if (except !== 'closet' && closetOpen) closeCloset();
   if (except !== 'welfare' && welfareOpen) closeWelfare();
+  if (except !== 'notice' && noticeOpen) closeNotice();
   if (except !== 'feedback' && feedbackOpen) closeFeedback();
   if (except !== 'chat' && chatOpen) setChatOpen(false);
   if (except !== 'npc' && npcPanelOpen) closeNpcPanel();
@@ -3064,6 +3071,86 @@ function onIncenseEvent(msg) {
   }, 1125);
 }
 
+/* ============ Panel bảng thông báo: nội quy + điểm danh dâng hương ============ */
+// E trước bảng thông báo (tường trước phía tây) -> gửi 'notice:get',
+// server kiểm khoảng cách rồi trả riêng 'notice:data': câu NỘI QUY (server
+// gửi nguyên văn hằng số dùng cho tin chat hệ thống — client không tự giữ
+// một bản sao) + bảng điểm danh hôm nay + bảng streak (chỉ tài khoản
+// Telegram/DB mới có dữ liệu; mỗi ngày VN chỉ tính 1 điểm danh).
+const noticeOverlay = document.getElementById('notice-overlay');
+const noticeBody = document.getElementById('notice-body');
+const noticeRulesText = document.getElementById('notice-rules-text');
+let noticeOpen = false;
+function openNotice() {
+  openLayer('notice');
+  noticeOpen = true;
+  noticeBody.innerHTML = '<p class="wf-empty">Đang tải…</p>';
+  noticeOverlay.style.display = 'flex';
+  if (room) room.send('notice:get', {});
+}
+function closeNotice() { noticeOpen = false; noticeOverlay.style.display = 'none'; layerClosed('notice'); }
+document.getElementById('notice-close').addEventListener('click', closeNotice);
+noticeOverlay.addEventListener('click', (e) => { if (e.target === noticeOverlay) closeNotice(); });
+
+function noticeBoardTable(rows, me, kind) {
+  // kind: 'today' (thêm cột giờ điểm danh đầu tiên) | 'streak'
+  const table = document.createElement('table');
+  table.className = 'wf-table';
+  const addRow = (r, isMe) => {
+    const tr = document.createElement('tr');
+    if (isMe) tr.className = 'notice-me';
+    const tdName = document.createElement('td');
+    tdName.textContent = r.name + (isMe ? ' (bạn)' : '');
+    const tdStreak = document.createElement('td');
+    tdStreak.className = 'num';
+    tdStreak.textContent = `🔥 ${r.streak} ngày`;
+    tr.append(tdName, tdStreak);
+    if (kind === 'today') {
+      const tdTime = document.createElement('td');
+      tdTime.className = 'num';
+      tdTime.textContent = r.checkedToday ? wfClock(r.firstTs) : '—';
+      tr.appendChild(tdTime);
+    }
+    table.appendChild(tr);
+  };
+  for (const r of rows) addRow(r, !!r.mine);
+  // Ngoài top 10: thêm dòng của chính người xem (chỉ tài khoản DB có me).
+  if (me && !rows.some((r) => r.mine)) {
+    addRow({ name: me.name, streak: me.streak, firstTs: me.firstTs, checkedToday: me.checkedToday }, true);
+  }
+  return table;
+}
+function renderNotice(data) {
+  if (!data) return;
+  noticeRulesText.textContent = data.rules || '';
+  noticeBody.innerHTML = '';
+  const h1 = document.createElement('p');
+  h1.className = 'wf-h'; h1.textContent = 'Điểm danh dâng hương hôm nay';
+  noticeBody.appendChild(h1);
+  const today = data.today || [];
+  if (!today.length && !data.me) {
+    const p = document.createElement('p'); p.className = 'wf-empty'; p.textContent = 'Chưa có ai dâng hương hôm nay.';
+    noticeBody.appendChild(p);
+  } else {
+    noticeBody.appendChild(noticeBoardTable(today, data.me, 'today'));
+  }
+  const h2 = document.createElement('p');
+  h2.className = 'wf-h'; h2.textContent = 'Chuỗi ngày dâng hương (streak)';
+  noticeBody.appendChild(h2);
+  const streaks = data.streaks || [];
+  if (!streaks.length && !data.me) {
+    const p = document.createElement('p'); p.className = 'wf-empty'; p.textContent = 'Chưa có chuỗi nào.';
+    noticeBody.appendChild(p);
+  } else {
+    noticeBody.appendChild(noticeBoardTable(streaks, data.me, 'streak'));
+  }
+  if (!data.me) {
+    const p = document.createElement('p'); p.className = 'wf-empty';
+    p.textContent = 'Bảng điểm danh chỉ tính tài khoản đăng ký qua Telegram.';
+    noticeBody.appendChild(p);
+  }
+}
+
 /* ============ Panel trợ cấp xã hội ============ */
 // Mở panel -> gửi 'welfare:get', server kiểm khoảng cách rồi trả riêng
 // 'welfare:data' (số dư của mình + bảng PnL toàn sảnh + nhật ký gần nhất).
@@ -3263,6 +3350,7 @@ function loop(now) {
     if (me && !cutscene) {
       if (npcPanelOpen) closeNpcPanel();
       else if (prayerOpen) closePrayerPanel();
+      else if (noticeOpen) closeNotice();
       else if (welfareOpen) closeWelfare();
       else if (shelfOpen) closeShelf();
       else if (closetOpen) closeCloset();
@@ -3277,6 +3365,8 @@ function loop(now) {
             openPrayerPanel();
           } else if (it.type === 'welfare') {
             openWelfare();
+          } else if (it.type === 'notice') {
+            openNotice();
           } else if (it.type === 'stand') {
             const seat = state.sitting;
             state.sitting = null;
@@ -3306,7 +3396,7 @@ function loop(now) {
   // Khóa di chuyển + nhảy khi: cutscene dâng hương đang chạy, hoặc overlay
   // kệ sách / kho dụng cụ / trợ cấp đang mở — lúc đó WASD + joystick chỉ
   // phục vụ giao diện overlay, TUYỆT ĐỐI không đẩy nhân vật đi.
-  if (cutscene || shelfOpen || closetOpen || welfareOpen || prayerOpen) { ix = 0; iz = 0; input.jump = false; }
+  if (cutscene || shelfOpen || closetOpen || welfareOpen || prayerOpen || noticeOpen) { ix = 0; iz = 0; input.jump = false; }
   // Joystick điều hướng quạt sách: gạt ngang quá ngưỡng 0.55 thì bước
   // chọn 1 cuốn, chống dội 260ms mỗi bước (giữ gạt = bước tiếp theo nhịp).
   if (shelfOpen && !readerOpen && Math.abs(joyVec.x) > 0.55 && now - lastJoyStep > 260) {
@@ -3387,7 +3477,7 @@ function loop(now) {
   } else if (npcPanelOpen) {
     sitBtn.style.display = 'block';
     sitBtn.textContent = '✖ E · Đóng chat';
-  } else if (shelfOpen || closetOpen || welfareOpen || prayerOpen) {
+  } else if (shelfOpen || closetOpen || welfareOpen || prayerOpen || noticeOpen) {
     sitBtn.style.display = 'block';
     sitBtn.textContent = '✖ E · Đóng';
   } else if (cutscene) {

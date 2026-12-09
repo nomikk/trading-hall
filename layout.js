@@ -56,6 +56,13 @@ const INCENSE = { x: 0, z: 16.6 };
 // Diego 08/12.)
 const WELFARE = { x: 18.3, z: 9.8 };
 
+// BẢNG THÔNG BÁO: bảng gỗ treo trên tường trước phía TÂY (vật thể ở client
+// tại (-14.6, 3.55, 17.85)); điểm đứng đọc ở trước bảng, đối xứng với điểm
+// kệ sách phía đông (14.6, 16.9). Người chơi bấm E tại đây mở panel đọc
+// bảng (box nội quy + bảng điểm danh dâng hương). Server kiểm tra khoảng
+// cách khi nhận 'notice:get'.
+const NOTICE = { x: -14.6, z: 16.9 };
+
 // 3 bàn ăn tròn khu cà phê (phía tây) — bản Single.
 const DINING_TABLES = [
   { x: -14, z: 5.2 },
@@ -170,6 +177,6 @@ const FLOOR_ZONES = [
 const { NAV_ZONES } = require('./prayerMath');
 
 module.exports = {
-  HALL, CLOSET, MAY, INCENSE, WELFARE, STOOLS, WINDOW_SPOTS, PLANT_SPOTS, TABLE_SPOTS, DINING_SPOTS,
+  HALL, CLOSET, MAY, INCENSE, WELFARE, NOTICE, STOOLS, WINDOW_SPOTS, PLANT_SPOTS, TABLE_SPOTS, DINING_SPOTS,
   CHAIR_SPOTS, STOOL_SPOTS, FLOOR_ZONES, NAV_ZONES, floorYAt: groundHeight,
 };

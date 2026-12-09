@@ -504,6 +504,21 @@ button.ghost { background: transparent; border: 1px solid #6b543a !important; co
   font-size: 14px; font-weight: 600; text-align: center; box-shadow: 0 10px 26px rgba(0,0,0,.5);
 }
 
+/* ---- Panel bảng thông báo: box nội quy + điểm danh dâng hương ---- */
+.notice-inner { max-width: 480px; text-align: left; }
+.notice-inner .ov-title { text-align: center; }
+.notice-rules {
+  background: #fdf6d8; border: 1px solid #b98a4a; border-radius: 12px;
+  padding: 12px 16px; margin-top: 10px; color: #2c2c34;
+  box-shadow: 0 4px 14px rgba(0,0,0,.35);
+}
+.notice-rules-title {
+  margin: 0 0 6px; font-size: 13px; font-weight: 800; color: #8a5a17;
+  text-transform: uppercase; letter-spacing: .08em; text-align: center;
+}
+.notice-rules-text { margin: 0; font-size: 14.5px; line-height: 1.6; }
+.wf-table tr.notice-me td { background: rgba(255,217,138,.13); font-weight: 700; color: #ffd98a; }
+
 /* ---- Panel trợ cấp xã hội ---- */
 .welfare-inner { max-width: 480px; text-align: left; }
 .welfare-inner .ov-title, .welfare-inner .ov-sub { text-align: center; }
