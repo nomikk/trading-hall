@@ -1855,6 +1855,9 @@ async function connect() {
     room.onMessage('chatCooldown', () => {
       showToast('Bạn gửi hơi nhanh, đợi một chút nhé');
       if (lastChatText && !chatInput.value) chatInput.value = lastChatText;
+      // Nội dung đã khôi phục thì focus cũng phải ở lại ô nhập để gửi
+      // lại ngay (cùng nguyên tắc với đường gửi thành công).
+      if (chatOpen) chatInput.focus();
     });
     room.onMessage('chatHistory', (msg) => {
       chatList.innerHTML = '';
@@ -2729,6 +2732,13 @@ chatForm.addEventListener('submit', (e) => {
   lastChatText = text.slice(0, 300);
   room.send('chat', { text: lastChatText });
   chatInput.value = '';
+  // Giữ focus ở ô nhập để gõ tiếp liền mạch (Diego báo 09/12: gửi xong
+  // mất focus). Gửi bằng nút ➤ thì focus đã dời sang nút (hoặc body); không
+  // kéo lại thì phím gõ tiếp rơi vào sảnh (WASD làm nhân vật di chuyển).
+  // focus() chạy ngay trong handler của thao tác người dùng nên trên
+  // điện thoại bàn phím ảo cũng không bị sập. Chỉ kéo khi panel đang
+  // mở — người dùng chủ động đóng chat thì không giành focus.
+  if (chatOpen) chatInput.focus();
 });
 
 /* ============ Chat 1-1 với NPC Mây ============ */

@@ -57,6 +57,10 @@
 //     nguyên cho tới khi khấn thật mới tiêu thụ — mở/đóng bảng liên tục
 //     không roll lại (chống câu ô hiếm); thống kê roll gieo hạt tại PnL=0
 //     quanh 20%; kho chờ khóa theo username, hai tài khoản độc lập.
+// 23) Focus ô chat sau khi gửi (phản hồi web 09/12/2026): handler submit
+//     (chung cho Enter + nút Gửi) kéo focus về ô nhập ngay sau khi gửi;
+//     đường cooldown khôi phục nội dung + giữ focus; khẳng định tĩnh:
+//     node ô nhập không bị thay mới trong đường gửi.
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -901,6 +905,28 @@ async function main() {
     check('prayerMath.js hai bản server/client giống hệt nhau',
       fs.readFileSync(path.join(__dirname, '..', 'server', 'prayerMath.js'), 'utf8')
         === fs.readFileSync(path.join(__dirname, '..', 'client', 'prayerMath.js'), 'utf8'));
+    // Focus ô chat sau khi gửi (vòng phản hồi 09/12): handler submit là
+    // đường chung cho cả Enter lẫn nút Gửi — phải kéo focus về ô nhập
+    // ngay trong handler và KHÔNG thay mới node ô nhập (không innerHTML
+    // trên form); handler cooldown khôi phục nội dung + giữ focus.
+    {
+      const csStart = clientMain2.indexOf("chatForm.addEventListener('submit'");
+      const csEnd = csStart >= 0 ? clientMain2.indexOf('\n});', csStart) : -1;
+      const submitSrc = csStart >= 0 && csEnd > csStart ? clientMain2.slice(csStart, csEnd) : '';
+      check('Chat: handler gửi tin giữ focus ở ô nhập (focus() trong handler, node ô nhập không bị thay mới)',
+        submitSrc.includes("room.send('chat', { text: lastChatText })")
+          && submitSrc.includes("chatInput.value = ''")
+          && submitSrc.includes('if (chatOpen) chatInput.focus();')
+          && !submitSrc.includes('innerHTML'),
+        submitSrc ? '' : 'không tìm thấy handler submit của chat-form');
+      const cdStart = clientMain2.indexOf("onMessage('chatCooldown'");
+      const cdEnd = cdStart >= 0 ? clientMain2.indexOf('});', cdStart) : -1;
+      const cdSrc = cdStart >= 0 && cdEnd > cdStart ? clientMain2.slice(cdStart, cdEnd) : '';
+      check('Chat: tin bị chặn cooldown -> khôi phục nội dung VÀ giữ focus ở ô nhập',
+        cdSrc.includes('chatInput.value = lastChatText')
+          && cdSrc.includes('if (chatOpen) chatInput.focus();'),
+        cdSrc ? '' : 'không tìm thấy handler chatCooldown');
+    }
 
     // Luồng khấn qua server thật: A về gần lư, xin bảng -> server cấp 6
     // câu thường (+ hiếm hoặc không); giả mạo câu hiếm -> denied 'prayer'
