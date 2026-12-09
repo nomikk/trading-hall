@@ -696,6 +696,7 @@ function createMay(hooks) {
       hooks.send(sessionId, 'npc:error', { code: 'cooldown', msg: 'Mình vừa nói chuyện xong, anh cho em nghỉ một chút rồi quay lại sau.' });
       return false;
     }
+    cooldowns.delete(username); // mốc cooldown đã hết hạn -> dọn khỏi Map
     // Resume: tài khoản ĐÃ có phiên (kể cả đang tạm rời) -> vào lại đúng
     // phiên cũ, KHÔNG chiếm thêm khe. Client reconnect mang sessionId mới
     // thì phiên (và phong bì inbox của nó) chuyển sang sessionId mới.

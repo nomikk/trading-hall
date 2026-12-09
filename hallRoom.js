@@ -18,6 +18,7 @@ const { db } = require('./db');
 const paperLedger = require('./paperLedger');
 const { createTradeEngine } = require('./tradeEngine');
 const chatStore = require('./chatStore');
+const perfStats = require('./perfStats');
 const incenseBoard = require('./incenseBoard');
 const { PRAYER_COMMON, PRAYER_RARE, pRare } = require('./prayerMath');
 
@@ -175,6 +176,8 @@ class HallRoom extends Room {
     // Đăng ký may-api vào cầu nối để endpoint admin /npc/* (index.js) tới
     // được inbox của Mây trong chế độ não Muse.
     npcBridge.register(this.may);
+    // Đăng ký phòng vào sổ đo hiệu năng cho /admin/perf (gỡ ở onDispose).
+    perfStats.registerRoom(this);
 
     // NPC tick 10Hz
     let last = Date.now();
@@ -772,8 +775,28 @@ class HallRoom extends Room {
 
   onDispose() {
     npcBridge.unregister(this.may);
+    perfStats.unregisterRoom(this);
     clearInterval(this._npcTimer);
     clearInterval(this._tickTimer);
+    // Feed có interval poll 5s riêng — không dừng thì rò theo mỗi phòng hủy.
+    if (this.feed) this.feed.stop();
+  }
+
+  // Kích thước các store trong phòng cho /admin/perf (perfStats cộng dồn).
+  perfStores() {
+    return {
+      sessionUser: this.sessionUser.size,
+      sessionAcc: this.sessionAcc.size,
+      accountSessions: this.accountSessions.size,
+      pendingUsers: this.pendingUsers.size,
+      proSet: this.proSet.size,
+      chatCooldowns: this.chatLastAt.size,
+      incenseCooldowns: this.incenseLast.size,
+      incensePanels: this.incensePanels.size,
+      maySessions: this.may.status().active,
+      openPositions: this.tradeEngine.openTrades.size,
+      pendingOrders: this.tradeEngine.pendingTrades.size,
+    };
   }
 }
 

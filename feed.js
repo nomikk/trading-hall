@@ -141,6 +141,16 @@ class Feed {
     this._timer = setInterval(() => this.poll(), 5000);
   }
 
+  // Dừng poll nền — HallRoom gọi ở onDispose. Thiếu bước này, mỗi phòng
+  // bị hủy (Colyseus tự hủy phòng trống) để lại 1 interval poll 5s chạy
+  // vĩnh viễn trong tiến trình: rò timer + fetch mạng vô hạn.
+  stop() {
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
+  }
+
   snapshot() {
     const out = {};
     for (const s of Object.keys(this.candles)) out[s] = this.candles[s].map((c) => [c.t, c.o, c.h, c.l, c.c]);

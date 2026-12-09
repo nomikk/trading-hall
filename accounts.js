@@ -32,9 +32,20 @@ const ACCOUNTS = {
 };
 
 // token (hex 64 ký tự) -> bản ghi phiên:
-//  tài khoản cứng: { kind: 'hard', username }
-//  tài khoản DB (Telegram): { kind: 'db', accountId, username, displayName, needsName }
+//  tài khoản cứng: { kind: 'hard', username, createdAt }
+//  tài khoản DB (Telegram): { kind: 'db', accountId, username, displayName, needsName, createdAt }
+// Phiên có hạn 30 ngày: trước đây token không bao giờ hết hạn/xóa (không
+// có logout) -> Map lớn dần theo số lần đăng nhập trong suốt vòng đời
+// tiến trình. Quá hạn -> auth() tự xóa và coi như chưa đăng nhập (client
+// đăng nhập lại, đúng hành vi khi server restart từ trước tới nay).
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const sessions = new Map();
+
+function pruneSessions(now = Date.now()) {
+  for (const [token, s] of sessions) {
+    if (!s.createdAt || now - s.createdAt > SESSION_TTL_MS) sessions.delete(token);
+  }
+}
 
 // Username bị cấm dùng cho tài khoản DB (trùng tài khoản cứng thì rối đăng nhập).
 const RESERVED_USERNAMES = new Set(['admin', 'test1', 'test2', 'test3', 'test4', 'test5']);
@@ -79,18 +90,21 @@ function verifyPassword(password, stored) {
 function createSession(username) {
   const acc = ACCOUNTS[username];
   if (!acc) return null;
+  pruneSessions();
   const token = crypto.randomBytes(32).toString('hex');
-  sessions.set(token, { kind: 'hard', username });
+  sessions.set(token, { kind: 'hard', username, createdAt: Date.now() });
   return { token, displayName: acc.displayName, role: acc.role, needsName: false };
 }
 
 // Cấp token phiên cho tài khoản DB (Telegram). displayName có thể null ->
 // needsName=true: client bắt buộc qua màn hình chọn tên, onAuth chặn join.
 function createDbSession({ accountId, username, displayName, needsName }) {
+  pruneSessions();
   const token = crypto.randomBytes(32).toString('hex');
   sessions.set(token, {
     kind: 'db', accountId, username,
     displayName: displayName || null, needsName: !!needsName,
+    createdAt: Date.now(),
   });
   return { token, displayName: displayName || null, role: 'member', needsName: !!needsName };
 }
@@ -124,6 +138,10 @@ function auth(token) {
   if (typeof token !== 'string' || !token) return null;
   const s = sessions.get(token);
   if (!s) return null;
+  if (!s.createdAt || Date.now() - s.createdAt > SESSION_TTL_MS) {
+    sessions.delete(token);
+    return null;
+  }
   if (s.kind === 'db') {
     return {
       username: s.username, displayName: s.displayName, role: 'member',
@@ -135,8 +153,11 @@ function auth(token) {
   return { username: s.username, displayName: acc.displayName, role: acc.role, needsName: false };
 }
 
+function sessionCount() { return sessions.size; }
+
 module.exports = {
   login, auth, verifyPassword, hashPassword, createSession, createDbSession, updateDbSession,
   markOnline, markOffline, isOnline, isTestAccount, accountsStatus, TEST_USERNAMES,
   RESERVED_USERNAMES,
+  sessionCount, pruneSessions, SESSION_TTL_MS, _sessions: sessions,
 };

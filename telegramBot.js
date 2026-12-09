@@ -98,6 +98,15 @@ function createTelegramBot({ db, dbAccounts, token, apiBase, publicBaseUrl }) {
     flows.set(chatId, { ...flow, updatedAt: Date.now() });
   }
   function clearFlow(chatId) { flows.delete(chatId); }
+  // Quét các luồng đã hết hạn khỏi Map: hết hạn vốn chỉ được phát hiện
+  // lười khi CHÍNH chat đó nhắn lại — chat bỏ dở giữa chừng mà không bao
+  // giờ quay lại sẽ để 1 mục nằm vĩnh viễn. Gọi ở đầu mỗi update.
+  function pruneFlows(now = Date.now(), exceptChatId = null) {
+    for (const [chatId, f] of flows) {
+      if (chatId === exceptChatId) continue; // luồng của chat đang nhắn: nhánh hết hạn ở handleMessage tự xử lý + báo cho họ
+      if (now - f.updatedAt > FLOW_TTL_MS) flows.delete(chatId);
+    }
+  }
 
   // ---- Các bước của luồng ----
   async function beginRegister(chatId) {
@@ -197,6 +206,7 @@ function createTelegramBot({ db, dbAccounts, token, apiBase, publicBaseUrl }) {
     const tgId = from.id;
     if (!tgId) return;
     const chatId = chat.id;
+    pruneFlows(Date.now(), chatId);
     const text = typeof msg.text === 'string' ? msg.text.trim() : '';
     const cmd = text.startsWith('/') ? text.split(/\s+/)[0].split('@')[0].toLowerCase() : '';
 
@@ -303,7 +313,7 @@ function createTelegramBot({ db, dbAccounts, token, apiBase, publicBaseUrl }) {
 
   return {
     start, webhookHandler, handleMessage, sendMessage, _getSecret: getOrCreateSecret,
-    _flows: flows, _FLOW_TTL_MS: FLOW_TTL_MS,
+    _flows: flows, _FLOW_TTL_MS: FLOW_TTL_MS, _pruneFlows: pruneFlows,
   };
 }
 

@@ -13,6 +13,7 @@ const telegramBot = require('./telegramBot');
 const feedback = require('./feedback');
 const npcBridge = require('./npcBridge');
 const npcMay = require('./npcMay');
+const perfStats = require('./perfStats');
 
 const PORT = process.env.PORT || 2567;
 
@@ -226,6 +227,34 @@ app.delete('/admin/db-accounts/:id', async (req, res) => {
     console.error('[admin] delete db-account lỗi:', e.message);
     res.status(500).json({ error: 'Xóa tài khoản thất bại' });
   }
+});
+
+// --- Đo hiệu năng (chỉ admin): bộ nhớ tiến trình, độ trễ event loop,
+// số phòng/người online, kích thước các store chính. Chỉ đọc tại chỗ,
+// không ghi log ra file. ---
+perfStats.startMonitor();
+app.get('/admin/perf', async (req, res) => {
+  if (!requireAdmin(req, res)) return;
+  const mem = process.memoryUsage();
+  const mb = (n) => Math.round((n / 1048576) * 100) / 100;
+  const snap = perfStats.roomsSnapshot();
+  const stores = { ...snap.stores };
+  try {
+    stores.chatMessages = (await db.listChatMessages(200)).length;
+    stores.dbAccounts = (await db.listAccounts()).length;
+  } catch { /* DB lỗi -> bỏ 2 số này, phần còn lại vẫn trả */ }
+  res.json({
+    rssMB: mb(mem.rss),
+    heapUsedMB: mb(mem.heapUsed),
+    heapTotalMB: mb(mem.heapTotal),
+    uptimeSec: Math.round(process.uptime()),
+    eventLoopLag: perfStats.eventLoopLag(),
+    rooms: snap.rooms,
+    clientsOnline: snap.clients,
+    playersOnline: snap.players,
+    loginSessions: accounts.sessionCount(),
+    stores,
+  });
 });
 
 // Bot Telegram cấp tài khoản: chỉ dựng webhook khi đủ env (token + DB).

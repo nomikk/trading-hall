@@ -48,6 +48,11 @@
 //     điểm danh sớm hơn) + streak (hòa -> đã điểm danh hôm nay trước);
 //     production qua server 8 (mở bảng chọn không khấn -> không log;
 //     tài khoản cứng khấn -> không log; DB khấn 3 lần -> 1 điểm danh).
+// 21) Hiệu năng + săn leak: perfStats + /admin/perf (401/403), TTL phiên
+//     đăng nhập 30 ngày, pruneFlows của bot, Feed.stop() khi phòng hủy,
+//     client dispose avatar + geometry dùng chung + throttle chart 1s +
+//     lớp phủ ?perf=1 (khẳng định tĩnh trên source), SOAK 50 chu kỳ trên
+//     server9 (join/chat/khấn/trade/leave): phòng về nền, RSS không phình.
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -2576,6 +2581,228 @@ async function main() {
       } finally {
         server8.kill('SIGTERM');
         tgMock8.close();
+      }
+    }
+
+    // --- 21) Hiệu năng + săn leak: perfStats/endpoint, TTL phiên, prune
+    // luồng bot, Feed.stop, dispose avatar phía client (khẳng định tĩnh
+    // trên source đã ship như các ca client trước) + SOAK 50 chu kỳ trên
+    // server9: store trở về nền + RSS tiến trình con không phình.
+    {
+      const perf = require('../server/perfStats');
+      perf.startMonitor();
+      const fakeRoom = {
+        clients: [{}, {}, {}],
+        state: { players: new Map([['a', {}], ['b', {}]]) },
+        perfStores: () => ({ chatCooldowns: 2, openPositions: 1 }),
+      };
+      perf.registerRoom(fakeRoom);
+      const snapP = perf.roomsSnapshot();
+      check('Perf: roomsSnapshot cộng đúng phòng/client/người chơi/store',
+        snapP.rooms >= 1 && snapP.clients >= 3 && snapP.players >= 2
+          && snapP.stores.chatCooldowns >= 2 && snapP.stores.openPositions >= 1,
+        JSON.stringify(snapP));
+      perf.unregisterRoom(fakeRoom);
+      check('Perf: unregisterRoom gỡ phòng khỏi sổ đo',
+        perf.roomsSnapshot().rooms === snapP.rooms - 1);
+      const lagP = perf.eventLoopLag();
+      check('Perf: eventLoopLag trả số hợp lệ (last >= 0, max >= last)',
+        typeof lagP.lastMs === 'number' && lagP.lastMs >= 0 && lagP.maxMs >= lagP.lastMs);
+    }
+    {
+      const accMod = require('../server/accounts');
+      const sA = accMod.login('test1', 'test1');
+      check('Perf: login tạo phiên có createdAt', !!sA && typeof accMod._sessions.get(sA.token).createdAt === 'number');
+      const recA = accMod._sessions.get(sA.token);
+      recA.createdAt = Date.now() - accMod.SESSION_TTL_MS - 1000;
+      check('Perf: phiên quá hạn 30 ngày -> auth null và bị xóa khỏi Map',
+        accMod.auth(sA.token) === null && !accMod._sessions.has(sA.token));
+      const sB = accMod.login('test2', 'test2');
+      check('Perf: phiên mới auth bình thường; sessionCount khớp Map',
+        !!accMod.auth(sB.token) && accMod.sessionCount() === accMod._sessions.size);
+    }
+    {
+      const { createDb: mkDbP } = require('../server/db');
+      const { createDbAccounts: mkAccP } = require('../server/dbAccounts');
+      const { createTelegramBot: mkBotP } = require('../server/telegramBot');
+      const dbP = mkDbP({ forceMemory: true });
+      await dbP.init();
+      const botP = mkBotP({
+        db: dbP, dbAccounts: mkAccP(dbP), token: 'PERFTOKEN',
+        apiBase: 'http://127.0.0.1:1', publicBaseUrl: 'http://localhost',
+      });
+      botP._flows.set(111, { kind: 'register', step: 'username', updatedAt: Date.now() - botP._FLOW_TTL_MS - 1000 });
+      botP._flows.set(222, { kind: 'register', step: 'username', updatedAt: Date.now() });
+      botP._pruneFlows();
+      check('Perf: pruneFlows dọn luồng hết hạn, giữ luồng còn hạn',
+        !botP._flows.has(111) && botP._flows.has(222));
+    }
+    {
+      const { Feed: FeedCls } = require('../server/feed');
+      const fFeed = new FeedCls();
+      fFeed._timer = setInterval(() => {}, 60000);
+      fFeed.stop();
+      check('Perf: Feed.stop() clear interval poll (rò timer khi phòng hủy)', fFeed._timer === null);
+    }
+    {
+      const fsP = require('fs');
+      const srcMain = fsP.readFileSync(path.join(__dirname, '..', 'client', 'main.js'), 'utf8');
+      const srcHtml = fsP.readFileSync(path.join(__dirname, '..', 'client', 'index.html'), 'utf8');
+      check('Perf client: disposeObject3D được gọi ở đường rời phòng (syncRemotes)',
+        srcMain.includes('function disposeObject3D') && srcMain.includes('disposeObject3D(r.av.group)'));
+      check('Perf client: geometry avatar dùng chung qua sharedGeo (>= 8 điểm dùng)',
+        (srcMain.match(/sharedGeo\('/g) || []).length >= 8,
+        `số điểm=${(srcMain.match(/sharedGeo\('/g) || []).length}`);
+      check('Perf client: chart màn hình lớn throttle 1s (uiTickCount % 2)',
+        srcMain.includes('uiTickCount % 2'));
+      check('Perf client: pixel ratio kẹp min(dpr, 2)',
+        /setPixelRatio\(Math\.min\(window\.devicePixelRatio, 2\)\)/.test(srcMain));
+      check('Perf client: lớp phủ đo có mặt (?perf=1 hoặc admin) + thẻ #perf-overlay',
+        srcMain.includes("get('perf') === '1'") && srcMain.includes('perfActive')
+          && srcHtml.includes('id="perf-overlay"'));
+    }
+    // --- Soak server9: 50 chu kỳ join -> chat -> dâng hương -> trade -> leave ---
+    {
+      const PORT9 = 2589, TGPORT9 = 2590;
+      const BASE9 = `http://localhost:${PORT9}`;
+      const tgCalls9 = [];
+      const tgMock9 = http.createServer((rq, rs) => {
+        let buf = '';
+        rq.on('data', (c) => { buf += c; });
+        rq.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(buf || '{}'); } catch { /* bỏ qua */ }
+          const m = /\/bot[^/]+\/(\w+)/.exec(rq.url || '');
+          tgCalls9.push({ method: m ? m[1] : '?', body });
+          rs.writeHead(200, { 'Content-Type': 'application/json' });
+          rs.end(JSON.stringify({ ok: true, result: true }));
+        });
+      });
+      await new Promise((r) => tgMock9.listen(TGPORT9, r));
+      const server9 = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+        env: {
+          ...process.env, PORT: String(PORT9),
+          TELEGRAM_BOT_TOKEN: 'TESTTOKEN999', TELEGRAM_API_BASE: `http://localhost:${TGPORT9}`,
+          HALL_TEST_TG: '1', PUBLIC_BASE_URL: BASE9,
+          CHAT_COOLDOWN_MS: '0', INCENSE_COOLDOWN_MS: '0',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      server9.stderr.on('data', (d) => process.stderr.write('[server9-err] ' + d));
+      try {
+        await (async () => {
+          const start = Date.now();
+          for (;;) {
+            try { const r = await fetch(`${BASE9}/health`); if (r.ok) return; } catch {}
+            if (Date.now() - start > 15000) throw new Error('Server9 không lên sau 15s');
+            await sleep(300);
+          }
+        })();
+        // /admin/perf: chưa đăng nhập -> 401; member -> 403.
+        const perfNoTok = await fetch(`${BASE9}/admin/perf`);
+        check('Perf: GET /admin/perf không token -> 401', perfNoTok.status === 401, `status=${perfNoTok.status}`);
+        const lgGuest = await (await fetch(`${BASE9}/login`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'test1', password: 'test1' }),
+        })).json();
+        const perfMember = await fetch(`${BASE9}/admin/perf`, { headers: { 'X-Auth-Token': lgGuest.token } });
+        check('Perf: GET /admin/perf bằng token member -> 403', perfMember.status === 403, `status=${perfMember.status}`);
+        // Đăng ký tài khoản DB qua bot mock (mẫu server8).
+        const wh9 = tgCalls9.find((c) => c.method === 'setWebhook');
+        const secret9 = wh9 && wh9.body.secret_token;
+        let seq9 = 900;
+        const sendUpd9 = async (text, tgId, tgUser) => {
+          await fetch(`${BASE9}/telegram/webhook`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': secret9 },
+            body: JSON.stringify({
+              update_id: Math.floor(Math.random() * 1e9),
+              message: {
+                message_id: ++seq9, from: { id: tgId, username: tgUser },
+                chat: { id: tgId, type: 'private' }, text,
+              },
+            }),
+          });
+        };
+        await sendUpd9('/start', 999111000, 'soak_user');
+        await sendUpd9('soak_user', 999111000, 'soak_user');
+        await sendUpd9('soakpass1', 999111000, 'soak_user');
+        await sendUpd9('soakpass1', 999111000, 'soak_user');
+        const login9 = async () => {
+          const r = await fetch(`${BASE9}/login`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: 'soak_user', password: 'soakpass1' }),
+          });
+          return r.json();
+        };
+        const lg9 = await login9();
+        const sn9 = await fetch(`${BASE9}/set-display-name`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Auth-Token': lg9.token },
+          body: JSON.stringify({ name: 'Soak User' }),
+        });
+        check('Soak: đăng ký DB + đặt tên xong', sn9.status === 200, `status=${sn9.status}`);
+
+        const fsS = require('fs');
+        const rssKb = (pid) => {
+          try {
+            const m = /VmRSS:\s+(\d+)\s+kB/.exec(fsS.readFileSync(`/proc/${pid}/status`, 'utf8'));
+            return m ? +m[1] : null;
+          } catch { return null; }
+        };
+        let filledCount = 0;
+        const cycle9 = async (i) => {
+          const lg = await login9();
+          const client = new Client(`ws://localhost:${PORT9}`);
+          const room = await client.joinOrCreate('hall', { token: lg.token });
+          let positions = null;
+          room.onMessage('trade:positions', (m) => { positions = m.positions; });
+          room.send('chat', { text: 'soak tin ' + i });
+          room.send('move', { x: 0, y: 0, z: 15.2, rotY: 0, anim: 'idle', sitId: '' });
+          await sleep(250);
+          room.send('incense:offer', {});
+          await sleep(120);
+          room.send('placeOrder', { side: 'BUY', symbol: 'XAUUSD', lots: 0.01 });
+          await sleep(600);
+          if (positions && positions.length) {
+            filledCount++;
+            room.send('closePosition', { id: positions[0].id });
+            await sleep(250);
+          }
+          await room.leave();
+          await sleep(120);
+        };
+        for (let i = 0; i < 5; i++) await cycle9(i); // làm nóng (nạp feed/engine)
+        await sleep(2000);
+        const rss0 = rssKb(server9.pid);
+        for (let i = 5; i < 50; i++) await cycle9(i);
+        await sleep(2500);
+        const rss1 = rssKb(server9.pid);
+        check('Soak: 50 chu kỳ xong, server9 còn sống + /health OK',
+          server9.exitCode === null && (await (await fetch(`${BASE9}/health`)).json()).ok === true);
+        if (rss0 !== null && rss1 !== null) {
+          const deltaMB = (rss1 - rss0) / 1024;
+          check('Soak: RSS tiến trình server không phình bất thường sau 45 chu kỳ (ngưỡng 60MB)',
+            deltaMB < 60, `RSS ${Math.round(rss0 / 1024)}MB -> ${Math.round(rss1 / 1024)}MB (Δ ${deltaMB.toFixed(1)}MB, lệnh khớp ${filledCount} chu kỳ)`);
+        } else {
+          check('Soak: RSS không đọc được /proc (bỏ qua khẳng định bộ nhớ)', true, 'không có /proc');
+        }
+        // Probe: phòng trở về nền — chỉ còn probe, lịch sử chat bị trần 200.
+        const lgP = await login9();
+        const clientP = new Client(`ws://localhost:${PORT9}`);
+        const roomP = await clientP.joinOrCreate('hall', { token: lgP.token });
+        let histP = null;
+        roomP.onMessage('chatHistory', (m) => { histP = m; });
+        const playersN = await waitFor(() => roomP.state && roomP.state.players ? roomP.state.players.size : null, 8000, 'probe nhận state').catch(() => null);
+        check('Soak: sau 50 chu kỳ, phòng trở về nền (chỉ còn probe online)', playersN === 1, `players=${playersN}`);
+        const gotHistP = await waitFor(() => histP, 8000, 'probe nhận chatHistory').catch(() => null);
+        check('Soak: lịch sử chat bị trần 200 tin dù đã gửi 50+ tin soak',
+          !!gotHistP && gotHistP.messages.length <= 200 && gotHistP.messages.length >= 40,
+          gotHistP ? `len=${gotHistP.messages.length}` : 'không nhận được');
+        await roomP.leave();
+      } finally {
+        server9.kill('SIGTERM');
+        tgMock9.close();
       }
     }
   } catch (e) {

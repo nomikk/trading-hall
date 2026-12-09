@@ -145,6 +145,36 @@ function flatMat(color) {
     color, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   });
 }
+// Geometry DÙNG CHUNG cho các bộ phận tĩnh của avatar: mọi avatar có
+// cùng kích thước chuẩn (AV) nên leg/body/arm/head/cap/brim/blob dùng
+// chung 1 instance geometry cho mọi người chơi — trước đây mỗi avatar tự
+// tạo bộ riêng (và không bao giờ hủy) -> bộ nhớ GPU lớn dần theo số lượt
+// người ra vào. Instance dùng chung được đánh dấu userData.shared để
+// disposeObject3D bỏ qua khi dọn avatar rời phòng.
+const _geoCache = new Map();
+function sharedGeo(key, make) {
+  let g = _geoCache.get(key);
+  if (!g) {
+    g = make();
+    g.userData.shared = true;
+    _geoCache.set(key, g);
+  }
+  return g;
+}
+
+// Hủy GPU resources của 1 cây object (avatar rời phòng): geometry riêng
+// + material + texture riêng đều dispose; geometry dùng chung và blobTex
+// (texture bóng chân dùng chung) được giữ lại.
+function disposeObject3D(root) {
+  root.traverse((o) => {
+    if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose();
+    const m = o.material;
+    if (!m) return;
+    if (m.map && m.map !== blobTex) m.map.dispose();
+    m.dispose();
+  });
+}
+
 function box(w, h, d, material, x, y, z, parent = scene) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
   m.position.set(x, y, z);
@@ -1089,16 +1119,16 @@ function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor =
   const pants = suit ? mat(0x1d1d21, 0.9) : (barista ? mat(0x4c463c, 0.9) : (uniform ? mat(0x33322e, 0.9) : mat(AV.colors.pants, 0.9)));
   const capM = suit ? mat(0x14151a, 0.6) : (barista ? mat(0x74513a, 0.65) : (uniform ? mat(0xb07f2a, 0.6) : mat(AV.colors.cap, 0.65)));
   const shoeM = suit ? mat(0x101114, 0.5) : (uniform ? mat(0x2c2119, 0.6) : mat(AV.colors.shoes, 0.6));
-  const legL = new THREE.Mesh(new THREE.BoxGeometry(0.24, AV.legHeight, 0.26), pants);
+  const legL = new THREE.Mesh(sharedGeo('leg', () => new THREE.BoxGeometry(0.24, AV.legHeight, 0.26)), pants);
   legL.position.set(-0.16, AV.legHeight / 2, 0);
   const legR = legL.clone();
   legR.position.x = 0.16;
-  const shoeL = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.09, 0.42), shoeM);
+  const shoeL = new THREE.Mesh(sharedGeo('shoe', () => new THREE.BoxGeometry(0.26, 0.09, 0.42)), shoeM);
   shoeL.position.set(0, -AV.legHeight / 2 + 0.045, -0.05);
   legL.add(shoeL);
   const shoeR = shoeL.clone();
   legR.add(shoeR);
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(AV.bodyRadius, AV.bodyLength, 6, 12), shirt);
+  const body = new THREE.Mesh(sharedGeo('body', () => new THREE.CapsuleGeometry(AV.bodyRadius, AV.bodyLength, 6, 12)), shirt);
   body.position.y = AV.bodyY;
   let apron = null, badge = null;
   if (uniform) {
@@ -1127,13 +1157,13 @@ function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor =
     tie.position.set(0, AV.bodyY + 0.06, -AV.bodyRadius - 0.015);
     suitParts = [chest, tie];
   }
-  const armL = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.42, 4, 8), shirt);
+  const armL = new THREE.Mesh(sharedGeo('arm', () => new THREE.CapsuleGeometry(0.11, 0.42, 4, 8)), shirt);
   armL.position.set(-0.5, AV.bodyY + 0.03, 0);
   armL.rotation.z = AV.armAngle; // A-Pose
   const armR = armL.clone();
   armR.position.x = 0.5;
   armR.rotation.z = -AV.armAngle;
-  const head = new THREE.Mesh(new THREE.SphereGeometry(AV.headRadius, 18, 14), skin);
+  const head = new THREE.Mesh(sharedGeo('head', () => new THREE.SphereGeometry(AV.headRadius, 18, 14)), skin);
   head.position.y = AV.headY;
   if (barista) {
     // Tóc buộc gọn: búi nhỏ sau đầu (mũ pha chế vẫn là chi tiết riêng trên đầu).
@@ -1141,9 +1171,9 @@ function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor =
     bun.position.set(0, AV.headY + 0.22, 0.24);
     g.add(bun);
   }
-  const cap = new THREE.Mesh(new THREE.SphereGeometry(AV.headRadius + 0.015, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.45), capM);
+  const cap = new THREE.Mesh(sharedGeo('cap', () => new THREE.SphereGeometry(AV.headRadius + 0.015, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.45)), capM);
   cap.position.y = AV.headY + 0.05;
-  const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.34, 0.05, 14), capM);
+  const brim = new THREE.Mesh(sharedGeo('brim', () => new THREE.CylinderGeometry(0.3, 0.34, 0.05, 14)), capM);
   brim.position.set(0, AV.headY + 0.12, -0.22);
   // Màu nhãn tên: NPC vàng đồng (như cũ), admin ĐỎ tươi, member trắng.
   // Người chơi dùng nhãn kèm PnL (makePlayerTag); NPC dùng nhãn thường.
@@ -1158,7 +1188,7 @@ function makeAvatar({ name, uniform = false, npc = false, scale = 1, nameColor =
   }
   tag.position.y = 2.45;
   const blob = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.5, 1.5),
+    sharedGeo('blob', () => new THREE.PlaneGeometry(1.5, 1.5)),
     new THREE.MeshBasicMaterial({ map: blobTex, transparent: true, depthWrite: false }),
   );
   blob.rotation.x = -Math.PI / 2;
@@ -3255,7 +3285,15 @@ function syncRemotes() {
     r.tx = p.x; r.ty = p.y; r.tz = p.z; r.trot = p.rotY; r.anim = p.anim; r.sitId = p.sitId;
     if (r.av.pnlTag) r.av.pnlTag.setPnl(p.pnl); // setPnl tự bỏ qua khi giá trị không đổi
   });
-  for (const [id, r] of remotes) if (!seen.has(id)) { scene.remove(r.av.group); remotes.delete(id); }
+  for (const [id, r] of remotes) if (!seen.has(id)) {
+    // Người rời phòng: gỡ khỏi scene VÀ dispose GPU resources (trước đây
+    // chỉ remove -> geometry/material/texture nhãn tích lũy theo lượt ra
+    // vào). Bong bóng khấn đang treo trên đầu họ cũng dọn theo.
+    hideSpeechBubble(id);
+    scene.remove(r.av.group);
+    disposeObject3D(r.av.group);
+    remotes.delete(id);
+  }
   countEl.textContent = `👥 ${seen.size + 1} người trong sảnh`;
 }
 function syncNpcs() {
@@ -3272,7 +3310,9 @@ function syncNpcs() {
 
 /* ============ Cập nhật UI tài khoản / vị thế (2Hz, giữ nguyên) ============ */
 const money = (v) => (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+let uiTickCount = 0;
 setInterval(() => {
+  uiTickCount++;
   if (!room) return;
   const st = room.state;
   // PnL cá nhân của chính mình -> nhãn tên trên đầu avatar của mình.
@@ -3324,11 +3364,55 @@ setInterval(() => {
     }));
   }
   updateSlTpPreview();
-  const bySymbol = { XAUUSD: [], EURUSD: [], BTCUSD: [] };
-  st.positions.forEach((p) => {
-    bySymbol[p.symbol].push({ entry: p.entry, pnl: p.pnl, side: p.side, lots: p.lots, owner: p.owner });
-  });
-  for (const s of SYMBOLS) drawChart(s, candleData[s], { XAUUSD: st.priceXAU, EURUSD: st.priceEUR, BTCUSD: st.priceBTC }[s], bySymbol[s]);
+  // Chart 3 màn hình lớn: vẽ lại 1 lần/giây (trước đây 2 lần/giây cùng
+  // nhịp UI). Mỗi lần vẽ là upload lại texture canvas 2048x1152 x3 màn —
+  // nến M15 + đường giá không cần nhanh hơn 1s; panel giá vẫn 2Hz ở trên.
+  if (uiTickCount % 2 === 0) {
+    const bySymbol = { XAUUSD: [], EURUSD: [], BTCUSD: [] };
+    st.positions.forEach((p) => {
+      bySymbol[p.symbol].push({ entry: p.entry, pnl: p.pnl, side: p.side, lots: p.lots, owner: p.owner });
+    });
+    for (const s of SYMBOLS) drawChart(s, candleData[s], { XAUUSD: st.priceXAU, EURUSD: st.priceEUR, BTCUSD: st.priceBTC }[s], bySymbol[s]);
+  }
+}, 500);
+
+/* ============ Lớp phủ đo hiệu năng (chẩn đoán tại chỗ) ============
+   Chỉ bật khi URL có ?perf=1 HOẶC tài khoản admin. Hiện FPS (trung bình
+   trượt + 1% low), ms/khung, draw call + tam giác + số geometry/texture
+   đang sống (renderer.info — cũng là cách đếm rò rỉ GPU: vào/ra phòng
+   nhiều lần mà geo/tex cứ tăng là có leak), số người trong sảnh. Ping
+   phòng: colyseus.js không phơi số ping sẵn nên hiện '—'. Dữ liệu chỉ
+   hiển thị tại máy này, không gửi đi đâu. */
+const perfEl = document.getElementById('perf-overlay');
+const perfQuery = new URLSearchParams(location.search).get('perf') === '1';
+const perfFrames = []; // ms của tối đa 240 khung hình gần nhất
+let perfPrevNow = 0;
+function perfActive() { return perfQuery || myRole === 'admin'; }
+function perfSample(now) {
+  if (perfPrevNow) {
+    perfFrames.push(now - perfPrevNow);
+    if (perfFrames.length > 240) perfFrames.shift();
+  }
+  perfPrevNow = now;
+}
+setInterval(() => {
+  if (!perfActive()) { perfEl.style.display = 'none'; return; }
+  let fps = 0, low = 0, ms = 0;
+  if (perfFrames.length > 10) {
+    const avg = perfFrames.reduce((a, b) => a + b, 0) / perfFrames.length;
+    ms = avg;
+    fps = 1000 / avg;
+    const sorted = [...perfFrames].sort((a, b) => a - b);
+    const worst = sorted.slice(Math.floor(sorted.length * 0.99));
+    low = 1000 / (worst.reduce((a, b) => a + b, 0) / worst.length);
+  }
+  const info = renderer.info;
+  perfEl.style.display = 'block';
+  perfEl.textContent =
+    `FPS ${fps.toFixed(0)} · 1% low ${low.toFixed(0)} · ${ms.toFixed(1)}ms\n` +
+    `draw ${info.render.calls} · tri ${(info.render.triangles / 1000).toFixed(0)}k\n` +
+    `geo ${info.memory.geometries} · tex ${info.memory.textures}\n` +
+    `người ${room ? remotes.size + 1 : 0} · ping —`;
 }, 500);
 
 /* ============ Vòng lặp chính (di chuyển + camera port từ bản Single) ============ */
@@ -3336,6 +3420,7 @@ const clampN = (v, a, b) => Math.max(a, Math.min(b, v));
 let lastSend = 0, lastT = performance.now();
 function loop(now) {
   requestAnimationFrame(loop);
+  if (perfActive()) perfSample(now);
   const dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
   const t = now / 1000;
 
