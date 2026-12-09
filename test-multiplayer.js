@@ -66,6 +66,10 @@
 //     idempotent/sống qua instance mới + production server10 (admin đặt/
 //     đóng lệnh được qua cổng quyền, khách vãng lai vẫn bị từ chối;
 //     cần env HALL_ADMIN_PASSWORD).
+// 25) Form đăng nhập: tắt tự viết hoa chữ đầu (autocapitalize/autocorrect/
+//     spellcheck) ở ô username + password + trim/hạ chữ thường username
+//     khi submit ở client — khẳng định tĩnh trên source (mục backlog để
+//     dành, Diego hô làm 09/12/2026).
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -3082,6 +3086,28 @@ async function main() {
           server10.kill('SIGTERM');
         }
       }
+    }
+
+    // --- 25) Form đăng nhập: tắt tự viết hoa + hạ chữ thường khi submit ---
+    {
+      const fsL = require('fs');
+      const htmlL = fsL.readFileSync(path.join(__dirname, '..', 'client', 'index.html'), 'utf8');
+      const mainL = fsL.readFileSync(path.join(__dirname, '..', 'client', 'main.js'), 'utf8');
+      const userTag = (htmlL.match(/<input id="login-user"[^>]*>/) || [''])[0];
+      const passTag = (htmlL.match(/<input id="login-pass"[^>]*>/) || [''])[0];
+      check('Login: ô username có autocapitalize="none" + autocorrect="off" + spellcheck="false" + autocomplete="username"',
+        userTag.includes('autocapitalize="none"') && userTag.includes('autocorrect="off"')
+          && userTag.includes('spellcheck="false"') && userTag.includes('autocomplete="username"'),
+        userTag);
+      check('Login: ô password có autocapitalize="none" + autocorrect="off" + spellcheck="false" + autocomplete="current-password"',
+        passTag.includes('autocapitalize="none"') && passTag.includes('autocorrect="off"')
+          && passTag.includes('spellcheck="false"') && passTag.includes('autocomplete="current-password"'),
+        passTag);
+      check('Login: submit trim + hạ chữ thường username ở client trước khi gửi',
+        mainL.includes("document.getElementById('login-user').value.trim().toLowerCase()"));
+      const nameTag = (htmlL.match(/<input id="name-input"[^>]*>/) || [''])[0];
+      check('Login: ô TÊN HIỂN THỊ không bị gắn autocapitalize (viết hoa là đúng cho tên người)',
+        !!nameTag && !nameTag.includes('autocapitalize'), nameTag);
     }
   } catch (e) {
     check('Test hoàn thành không lỗi', false, e.message);

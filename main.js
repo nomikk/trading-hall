@@ -1660,7 +1660,10 @@ function hideLogin() {
 
 loginForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  const username = document.getElementById('login-user').value.trim();
+  // Tên đăng nhập của sảnh toàn chữ thường: trim + hạ chữ thường ngay ở
+  // client (lớp bảo hiểm thứ hai sau thuộc tính autocapitalize="none" —
+  // bàn phím nào còn cố viết hoa chữ đầu cũng không làm sai tên được).
+  const username = document.getElementById('login-user').value.trim().toLowerCase();
   const password = document.getElementById('login-pass').value;
   if (!username || !password) { loginError.textContent = 'Nhập đủ tên đăng nhập và mật khẩu'; return; }
   loginBtn.disabled = true;
