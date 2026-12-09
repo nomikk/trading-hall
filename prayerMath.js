@@ -28,11 +28,12 @@
 
   // Xác suất ô HIẾM xuất hiện trong bảng chọn khấn — CÙNG đường cong với
   // tỉ lệ LẠY (pLay phía client): PnL >= 0 -> 20%; lỗ càng sâu càng tăng,
-  // tiệm cận tối đa 70%: p = 0.20 + 0.50 * loss/(loss + 250).
-  // Mốc: 0 -> 0.20 · -250 -> 0.45 · -1500 -> ~0.629.
+  // tiệm cận tối đa 30% (Diego hạ trần từ 70% xuống 30% ngày 09/12):
+  // p = 0.20 + 0.10 * loss/(loss + 250).
+  // Mốc: 0 -> 0.20 · -250 -> 0.25 · -1500 -> ~0.2857.
   function pRare(pnl) {
     const loss = Math.max(0, -(pnl || 0));
-    return 0.20 + 0.50 * (loss / (loss + 250));
+    return 0.20 + 0.10 * (loss / (loss + 250));
   }
 
   // Tung ô hiếm MỘT LẦN cho một lần mở bảng: rng tiêm được để test gieo

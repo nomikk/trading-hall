@@ -2926,14 +2926,15 @@ feedbackSend.addEventListener('click', async () => {
 // (<0.9s) thì hủy cutscene + hiện dòng chờ. Khói bùng + que hương mới do
 // 'incense:event' (broadcast cả phòng) kích hoạt trễ ~1.1s để khớp nhịp
 // cúi đầu tiên.
-// Xác suất ra LẠY theo PnL của chính người dâng (chốt với Diego 08/12):
+// Xác suất ra LẠY theo PnL của chính người dâng (chốt với Diego 08/12,
+// hạ trần 70% -> 30% ngày 09/12):
 // PnL >= 0 -> 20%. PnL âm: tăng dần theo độ sâu của lỗ, tiệm cận tối đa
-// 70% (tỉ lệ vái:lạy tiến tới 30:70, không bao giờ vượt):
-//   p = 0.20 + 0.50 * loss/(loss + 250), loss = max(0, -pnl) theo USD.
-// Mốc: pnl 0 -> 0.20 · -250 -> 0.45 · -500 -> ~0.533 · -1500 -> ~0.629.
+// 30% (tỉ lệ vái:lạy tiến tới 70:30, không bao giờ vượt):
+//   p = 0.20 + 0.10 * loss/(loss + 250), loss = max(0, -pnl) theo USD.
+// Mốc: pnl 0 -> 0.20 · -250 -> 0.25 · -500 -> ~0.267 · -1500 -> ~0.2857.
 function pLay(pnl) {
   const loss = Math.max(0, -(pnl || 0));
-  return 0.20 + 0.50 * (loss / (loss + 250));
+  return 0.20 + 0.10 * (loss / (loss + 250));
 }
 // PnL cá nhân của chính mình: đọc từ state server (field pnl trên player
 // của mình); dự phòng bằng số đã vẽ trên nhãn tên (pnlShown, đã làm tròn).

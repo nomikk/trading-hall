@@ -153,11 +153,11 @@ async function main() {
       const near = (a, b) => Math.abs(a - b) < 0.001;
       check('Hương unit: pLay(0) = 0.20 (PnL >= 0 -> lạy 20%)',
         near(pLay(0), 0.20) && near(pLay(300), 0.20), `p(0)=${pLay(0)}, p(300)=${pLay(300)}`);
-      check('Hương unit: pLay(-250) = 0.45', near(pLay(-250), 0.45), `p=${pLay(-250)}`);
-      check('Hương unit: pLay(-500) ≈ 0.533', near(pLay(-500), 0.5333), `p=${pLay(-500)}`);
-      check('Hương unit: pLay(-1500) ≈ 0.629', near(pLay(-1500), 0.6286), `p=${pLay(-1500)}`);
-      check('Hương unit: lỗ cực sâu vẫn KHÔNG vượt 0.70 (tiệm cận 30:70)',
-        pLay(-1e9) < 0.70 && pLay(-1e9) > 0.69, `p=${pLay(-1e9)}`);
+      check('Hương unit: pLay(-250) = 0.25', near(pLay(-250), 0.25), `p=${pLay(-250)}`);
+      check('Hương unit: pLay(-500) ≈ 0.267', near(pLay(-500), 0.2667), `p=${pLay(-500)}`);
+      check('Hương unit: pLay(-1500) ≈ 0.2857', near(pLay(-1500), 0.2857), `p=${pLay(-1500)}`);
+      check('Hương unit: lỗ cực sâu vẫn KHÔNG vượt 0.30 (tiệm cận trần 30%)',
+        pLay(-100000) < 0.30 && pLay(-100000) > 0.29 && pLay(-1e9) < 0.30, `p=${pLay(-100000)}`);
     }
   }
 
@@ -801,10 +801,11 @@ async function main() {
         'Con xin lấy vía Loki bẻ cong dòng thời gian, cho cây nến này quay đầu.',
         'Đốt hết vận xui hôm nay vào lư này, mai con làm lại từ đầu.',
       ]));
-    check('Khấn: xác suất ô hiếm tại 3 mốc PnL (0 -> 0.20, -250 -> 0.45, -1500 -> ~0.629)',
-      Math.abs(PM2.pRare(0) - 0.2) < 1e-9 && Math.abs(PM2.pRare(-250) - 0.45) < 1e-9
-        && Math.abs(PM2.pRare(-1500) - 0.6286) < 0.001 && PM2.pRare(500) === 0.2,
-      `p(0)=${PM2.pRare(0)} p(-250)=${PM2.pRare(-250)} p(-1500)=${PM2.pRare(-1500)}`);
+    check('Khấn: xác suất ô hiếm tại 3 mốc PnL (0 -> 0.20, -250 -> 0.25, -1500 -> ~0.2857) + lỗ cực sâu < 0.30',
+      Math.abs(PM2.pRare(0) - 0.2) < 1e-9 && Math.abs(PM2.pRare(-250) - 0.25) < 1e-9
+        && Math.abs(PM2.pRare(-1500) - 0.2857) < 0.001 && PM2.pRare(500) === 0.2
+        && PM2.pRare(-100000) < 0.30 && PM2.pRare(-100000) > 0.29,
+      `p(0)=${PM2.pRare(0)} p(-250)=${PM2.pRare(-250)} p(-1500)=${PM2.pRare(-1500)} p(-100000)=${PM2.pRare(-100000)}`);
     // Roll ô hiếm bằng RNG gieo hạt (mulberry32): thống kê 1000 lần độc
     // lập tại PnL=0 phải quanh 20% (dải rộng 10–30%); rng ép 0.99 -> null,
     // rng ép [0,0] -> trúng câu hiếm đầu tiên (tất định).
