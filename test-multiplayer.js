@@ -927,6 +927,33 @@ async function main() {
           && cdSrc.includes('if (chatOpen) chatInput.focus();'),
         cdSrc ? '' : 'không tìm thấy handler chatCooldown');
     }
+    // Focus ô chat Mây (Diego duyệt sửa 09/12): setNpcWaiting là điểm duy
+    // nhất bật/tắt ô nhập — khi Mây trả lời và ô được bật lại phải kéo
+    // focus về (panel đang mở + ô không disabled); phiên kết thúc thì
+    // onMayClosed gạt myMaySession=false TRƯỚC setNpcWaiting nên ô vẫn
+    // disabled và guard không giành focus.
+    {
+      const swStart = clientMain2.indexOf('function setNpcWaiting');
+      const swEnd = swStart >= 0 ? clientMain2.indexOf('\n}', swStart) : -1;
+      const swSrc = swStart >= 0 && swEnd > swStart ? clientMain2.slice(swStart, swEnd) : '';
+      check('Mây: setNpcWaiting kéo focus về ô nhập khi bật lại (panel mở + ô enabled)',
+        swSrc.includes('npcInput.disabled = waiting || !myMaySession')
+          && swSrc.includes('if (!waiting && npcPanelOpen && !npcInput.disabled) npcInput.focus();'),
+        swSrc ? '' : 'không tìm thấy setNpcWaiting');
+      const rpStart = clientMain2.indexOf('function onMayReply');
+      const rpEnd = rpStart >= 0 ? clientMain2.indexOf('\n}', rpStart) : -1;
+      const rpSrc = rpStart >= 0 && rpEnd > rpStart ? clientMain2.slice(rpStart, rpEnd) : '';
+      check('Mây: đường trả lời (gồm dự phòng/degrade) đi qua setNpcWaiting(false) để bật lại + giữ focus',
+        rpSrc.includes("if (msg.kind !== 'remind') setNpcWaiting(false);"),
+        rpSrc ? '' : 'không tìm thấy onMayReply');
+      const clStart = clientMain2.indexOf('function onMayClosed');
+      const clEnd = clStart >= 0 ? clientMain2.indexOf('\n}', clStart) : -1;
+      const clSrc = clStart >= 0 && clEnd > clStart ? clientMain2.slice(clStart, clEnd) : '';
+      check('Mây: phiên kết thúc KHÔNG giành focus (myMaySession=false trước setNpcWaiting, ô vẫn disabled)',
+        clSrc.indexOf('myMaySession = false;') >= 0
+          && clSrc.indexOf('myMaySession = false;') < clSrc.indexOf('setNpcWaiting(false)'),
+        clSrc ? '' : 'không tìm thấy onMayClosed');
+    }
 
     // Luồng khấn qua server thật: A về gần lư, xin bảng -> server cấp 6
     // câu thường (+ hiếm hoặc không); giả mạo câu hiếm -> denied 'prayer'

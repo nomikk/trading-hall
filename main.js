@@ -2784,6 +2784,17 @@ function setNpcWaiting(waiting) {
   npcInput.disabled = waiting || !myMaySession;
   npcSend.disabled = waiting || !myMaySession;
   npcStatus.textContent = waiting ? 'đang trả lời...' : (myMaySession ? '' : 'Đã kết thúc phiên');
+  // Giữ focus ở ô nhập Mây (Diego duyệt sửa 09/12, cùng nguyên tắc với
+  // chat sảnh): gửi tin xong ô bị disable -> focus rơi về body; khi Mây
+  // trả lời (kể cả câu dự phòng/degrade) và ô được bật lại ở đây mà không
+  // ai kéo focus về thì người dùng phải bấm lại vào ô mới gõ tiếp được.
+  // Chỉ kéo khi panel đang mở VÀ ô thật sự được bật (còn phiên): phiên
+  // kết thúc (onMayClosed đã gạt myMaySession=false trước) hay đóng bảng
+  // thì ô vẫn disabled / panel đã đóng -> không giành focus.
+  // Trên cảm ứng: focus() chạy trong luồng xử lý sự kiện trả lời (không
+  // phải thao tác chạm) nên iOS có thể không tự bật lại bàn phím — nhưng
+  // trạng thái focus vẫn đúng, chạm tiếp vào panel là gõ được ngay.
+  if (!waiting && npcPanelOpen && !npcInput.disabled) npcInput.focus();
 }
 function openNpcPanel(history) {
   openLayer('npc'); // đóng các lớp khác (gồm chat sảnh) trước
