@@ -19,6 +19,7 @@ const { db } = require('./db');
 const paperLedger = require('./paperLedger');
 const { createTradeEngine } = require('./tradeEngine');
 const chatStore = require('./chatStore');
+const hallSettings = require('./hallSettings');
 const perfStats = require('./perfStats');
 const incenseBoard = require('./incenseBoard');
 const { PRAYER_COMMON, rollRare } = require('./prayerMath');
@@ -173,6 +174,18 @@ class HallRoom extends Room {
     this.feed = new Feed();
     this.feed.init();
 
+    // Cài đặt toàn cục cho Admin Panel lớp 1 (hallSettings.js): bắt đầu
+    // bằng cache hiện tại của store rồi nạp bản đã lưu trong DB; ai vào
+    // sảnh cũng nhận 'hallSettings' lúc join, admin lưu -> broadcast cho
+    // MỌI client đang online áp dụng ngay không cần tải lại.
+    this.hallSettings = hallSettings.get();
+    hallSettings.load()
+      .then((s) => {
+        this.hallSettings = s;
+        if (this.clients.length) this.broadcast('hallSettings', s);
+      })
+      .catch(() => { /* giữ mặc định */ });
+
     // Dòng "bóng" của admin trong bảng accounts (adminPaper.js): dựng
     // sẵn để phiên admin có paperId mà dùng sổ paper bền như tài khoản
     // DB. Lỗi DB ở đây KHÔNG được làm sập phòng — admin chỉ mất quyền
@@ -269,6 +282,36 @@ class HallRoom extends Room {
       p.rotY = isFinite(+data.rotY) ? +data.rotY : 0;
       p.anim = ['idle', 'run', 'sit'].includes(data.anim) ? data.anim : 'idle';
       p.sitId = typeof data.sitId === 'string' ? data.sitId.slice(0, 32) : '';
+    });
+
+    // --- Admin Panel LỚP 1: cài đặt toàn cục (sáng/màu/banner) ---
+    // Quyền kiểm Ở SERVER theo role của phiên (client ẩn nút chỉ là phụ):
+    // không phải admin -> 'admin:settingsError', không lưu, không phát.
+    // Lưu đạt -> validate + ghi store bền + broadcast 'hallSettings' cho
+    // cả phòng áp dụng ngay.
+    this.onMessage('admin:settings', async (client, data) => {
+      const acc = this.sessionAcc.get(client.sessionId);
+      if (!acc || acc.role !== 'admin') {
+        return client.send('admin:settingsError', { msg: 'Chỉ admin mới đổi được cài đặt sảnh' });
+      }
+      const saved = await hallSettings.save(data).catch(() => null);
+      if (!saved) {
+        return client.send('admin:settingsError', { msg: 'Giá trị cài đặt không hợp lệ (màu phải dạng #rrggbb, độ sáng là số)' });
+      }
+      this.hallSettings = saved;
+      this.broadcast('hallSettings', saved);
+    });
+    this.onMessage('admin:settingsReset', async (client) => {
+      const acc = this.sessionAcc.get(client.sessionId);
+      if (!acc || acc.role !== 'admin') {
+        return client.send('admin:settingsError', { msg: 'Chỉ admin mới đổi được cài đặt sảnh' });
+      }
+      const saved = await hallSettings.reset().catch(() => null);
+      if (!saved) {
+        return client.send('admin:settingsError', { msg: 'Khôi phục mặc định thất bại, thử lại sau' });
+      }
+      this.hallSettings = saved;
+      this.broadcast('hallSettings', saved);
     });
 
     this.onMessage('setPro', (client, data) => {
@@ -822,6 +865,7 @@ class HallRoom extends Room {
         try { messages = await chatStore.recent(200); }
         catch (e) { console.error('[chat] đọc lịch sử lỗi:', e.message); }
         client.send('chatHistory', { messages });
+        client.send('hallSettings', this.hallSettings);
         client.send('npc:status', this.may.status());
         if (loginRescue) client.send('welfare:notify', { balance: loginRescue.balance });
         const acc2 = this.sessionAcc.get(client.sessionId);

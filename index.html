@@ -29,6 +29,7 @@ setTimeout(function () {
       <div id="hall-title">🏛️ Hội trường Trading 3D</div>
       <div id="conn-status">Đang kết nối…</div>
       <div id="player-count"></div>
+      <button id="admin-open-btn" style="display:none">🛠️ Quản trị</button>
       <button id="logout-btn" style="display:none">🚪<span id="logout-label">Đăng xuất</span></button>
     </div>
 
@@ -253,6 +254,28 @@ setTimeout(function () {
       </div>
       <div id="notice-body"><p class="wf-empty">Đang tải…</p></div>
       <button type="button" class="ov-close-btn" id="notice-close">Đóng</button>
+    </div>
+  </div>
+
+  <!-- Admin Panel LỚP 1 (chỉ admin): cài đặt toàn cục — độ sáng, màu
+       sàn/thảm/tường, chữ banner. Server kiểm tra role khi lưu. -->
+  <div id="admin-overlay" class="overlay" style="display:none">
+    <div class="overlay-inner closet-inner admin-inner">
+      <p class="ov-title">🛠️ Quản trị sảnh</p>
+      <p class="ov-sub">Chỉnh là xem trước ngay tại chỗ; bấm Lưu thì áp dụng cho mọi người đang online và lưu lại cho lần sau.</p>
+      <div class="admin-rows">
+        <label class="admin-row"><span>Độ sáng sảnh</span><input type="range" id="adm-bright" min="0.5" max="2" step="0.01"><b id="adm-bright-val"></b></label>
+        <label class="admin-row"><span>Màu sàn (nhuộm)</span><input type="color" id="adm-floor"></label>
+        <label class="admin-row"><span>Màu thảm</span><input type="color" id="adm-carpet"></label>
+        <label class="admin-row"><span>Màu tường (nhuộm)</span><input type="color" id="adm-wall"></label>
+        <label class="admin-row"><span>Chữ banner</span><input type="text" id="adm-banner" maxlength="42" placeholder="HỘI TRƯỜNG TRADING"></label>
+      </div>
+      <div id="admin-msg"></div>
+      <div class="fb-actions">
+        <button type="button" class="ov-close-btn" id="adm-save">Lưu cài đặt</button>
+        <button type="button" class="ov-close-btn fb-cancel" id="adm-reset">Khôi phục mặc định</button>
+        <button type="button" class="ov-close-btn fb-cancel" id="adm-close">Đóng</button>
+      </div>
     </div>
   </div>
 

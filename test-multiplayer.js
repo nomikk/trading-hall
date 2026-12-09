@@ -83,6 +83,11 @@
 //     event.key ('ư' cho phím W) — game đọc KeyMap.keyFromEvent theo vị
 //     trí phím vật lý nên vẫn nhận di chuyển; focus ở ô nhập -> null
 //     (gõ chữ bình thường, game không nhận phím).
+// 29) Admin Panel LỚP 1 (09/12/2026): cài đặt toàn cục (độ sáng, màu
+//     sàn/thảm/tường, chữ banner) — mặc định = diện mạo hiện tại; store
+//     bền qua adapter settings; validate ở server; CHỈ admin lưu được
+//     (server kiểm role), lưu xong broadcast cho cả phòng; khôi phục
+//     mặc định. Production server11 + unit store/validate.
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -3283,6 +3288,163 @@ async function main() {
       check('keyMap.js hai bản server/client giống hệt nhau',
         fsK.readFileSync(path.join(__dirname, '..', 'server', 'keyMap.js'), 'utf8')
           === fsK.readFileSync(path.join(__dirname, '..', 'client', 'keyMap.js'), 'utf8'));
+    }
+
+    // --- 29) Admin Panel lớp 1: unit store/validate ---
+    {
+      const { createDb: mkDbS } = require('../server/db');
+      const hs = require('../server/hallSettings');
+      check('HallSettings: DEFAULTS đúng diện mạo hiện tại (1.38/#ffffff/#8a3049/#ffffff/banner rỗng)',
+        hs.DEFAULTS.brightness === 1.38 && hs.DEFAULTS.floor === '#ffffff'
+          && hs.DEFAULTS.carpet === '#8a3049' && hs.DEFAULTS.wall === '#ffffff'
+          && hs.DEFAULTS.banner === '');
+      check('HallSettings: validate kẹp độ sáng vào [0.5, 2.0] + hạ chữ thường hex',
+        hs.validate({ brightness: 99 }).brightness === 2
+          && hs.validate({ brightness: 0.01 }).brightness === 0.5
+          && hs.validate({ floor: '#FFAA00' }).floor === '#ffaa00');
+      check('HallSettings: validate từ chối màu sai định dạng / độ sáng không phải số / banner không phải chuỗi',
+        hs.validate({ floor: 'red' }) === null && hs.validate({ carpet: '#12345' }) === null
+          && hs.validate({ brightness: 'abc' }) === null && hs.validate({ banner: 5 }) === null
+          && hs.validate(null) === null);
+      check('HallSettings: banner cắt ở 42 ký tự + bỏ ký tự điều khiển',
+        hs.validate({ banner: 'x'.repeat(60) }).banner.length === 42
+          && hs.validate({ banner: 'a\u0007b' }).banner === 'ab');
+      const sdb = mkDbS({ forceMemory: true });
+      await sdb.init();
+      const store1 = hs.createHallSettings(sdb);
+      const d0 = await store1.load();
+      check('HallSettings: store mới -> mặc định (chưa ai lưu gì)',
+        d0.brightness === 1.38 && d0.carpet === '#8a3049' && d0.banner === '');
+      const savedS = await store1.save({
+        brightness: 1.6, floor: '#dddddd', carpet: '#224466', wall: '#eeeeee', banner: 'CHAO MUNG',
+      });
+      check('HallSettings: save hợp lệ -> trả bộ đã validate',
+        !!savedS && savedS.brightness === 1.6 && savedS.banner === 'CHAO MUNG');
+      const badSave = await store1.save({ wall: 'khong-phai-hex' });
+      check('HallSettings: save giá trị sai -> null và cache giữ nguyên bản tốt',
+        badSave === null && store1.get().wall === '#eeeeee');
+      const store2 = hs.createHallSettings(sdb); // instance mới trên cùng db = restart
+      const loadedS = await store2.load();
+      check('HallSettings: instance mới load lại đúng bản đã lưu (bền qua store)',
+        loadedS.brightness === 1.6 && loadedS.carpet === '#224466' && loadedS.banner === 'CHAO MUNG',
+        JSON.stringify(loadedS));
+      const rstS = await store2.reset();
+      check('HallSettings: reset -> về đúng DEFAULTS',
+        !!rstS && rstS.brightness === 1.38 && rstS.carpet === '#8a3049' && rstS.banner === '');
+    }
+
+    // --- 29b) Production server11: quyền admin + broadcast ---
+    {
+      const PORT11 = 2592;
+      const BASE11 = `http://localhost:${PORT11}`;
+      const server11 = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+        env: { ...process.env, PORT: String(PORT11) },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      server11.stderr.on('data', (d) => process.stderr.write('[server11-err] ' + d));
+      try {
+        await (async () => {
+          const start = Date.now();
+          for (;;) {
+            try { const r = await fetch(`${BASE11}/health`); if (r.ok) return; } catch {}
+            if (Date.now() - start > 15000) throw new Error('Server11 không lên sau 15s');
+            await sleep(300);
+          }
+        })();
+        const login11 = async (username, password) => {
+          const r = await fetch(`${BASE11}/login`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username, password }),
+          });
+          return { status: r.status, body: await r.json().catch(() => ({})) };
+        };
+        const lgM11 = await login11('test1', 'test1');
+        const roomM11 = await new Client(`ws://localhost:${PORT11}`)
+          .joinOrCreate('hall', { token: lgM11.body.token });
+        const setsM = [];
+        let errM = null;
+        roomM11.onMessage('hallSettings', (m) => { setsM.push(m); });
+        roomM11.onMessage('admin:settingsError', (m) => { errM = m; });
+        const gotDef = await waitFor(() => setsM.find((s) => s && s.brightness === 1.38) || null,
+          10000, 'member nhận hallSettings mặc định').catch(() => null);
+        check('Server11: người chơi vào sảnh -> nhận cài đặt mặc định (brightness 1.38, carpet #8a3049)',
+          !!gotDef && gotDef.carpet === '#8a3049' && gotDef.banner === '',
+          gotDef ? JSON.stringify(gotDef) : 'không nhận được');
+        // Member cố lưu -> server từ chối, KHÔNG broadcast bản mới.
+        const nBefore = setsM.length;
+        roomM11.send('admin:settings', { brightness: 1.9, floor: '#000000', carpet: '#000000', wall: '#000000', banner: 'HACK' });
+        const gotErrM = await waitFor(() => errM, 8000, 'member nhận settingsError').catch(() => null);
+        await sleep(700);
+        check('Server11: MEMBER gửi admin:settings -> bị từ chối ở server (settingsError)',
+          !!gotErrM && /Chỉ admin/.test(gotErrM.msg || ''), gotErrM ? gotErrM.msg : 'không có lỗi');
+        check('Server11: member bị từ chối -> không có broadcast cài đặt mới nào',
+          setsM.slice(nBefore).every((s) => !s || s.brightness !== 1.9),
+          `tổng hallSettings nhận=${setsM.length}`);
+        const ADMIN_PW11 = process.env.HALL_ADMIN_PASSWORD;
+        if (!ADMIN_PW11) {
+          console.log('SKIP  Server11 admin lưu cài đặt (thiếu env HALL_ADMIN_PASSWORD)');
+        } else {
+          const lgA11 = await login11('admin', ADMIN_PW11);
+          const roomA11 = await new Client(`ws://localhost:${PORT11}`)
+            .joinOrCreate('hall', { token: lgA11.body.token });
+          let errA = null;
+          roomA11.onMessage('admin:settingsError', (m) => { errA = m; });
+          const nM = setsM.length;
+          roomA11.send('admin:settings', {
+            brightness: 1.55, floor: '#cccccc', carpet: '#112233', wall: '#f0f0f0', banner: 'SAN MOI',
+          });
+          const gotNew = await waitFor(() => setsM.slice(nM).find((s) => s && s.brightness === 1.55) || null,
+            10000, 'member nhận broadcast cài đặt mới').catch(() => null);
+          check('Server11: ADMIN lưu -> broadcast cho cả phòng (member nhận brightness 1.55, carpet #112233, banner "SAN MOI")',
+            !!gotNew && gotNew.carpet === '#112233' && gotNew.banner === 'SAN MOI',
+            gotNew ? JSON.stringify(gotNew) : 'không nhận được');
+          // Giá trị sai -> settingsError cho admin, không broadcast.
+          const nM2 = setsM.length;
+          errA = null;
+          roomA11.send('admin:settings', { floor: 'khong-phai-hex' });
+          const gotErrA = await waitFor(() => errA, 8000, 'admin nhận settingsError giá trị sai').catch(() => null);
+          await sleep(700);
+          check('Server11: admin lưu màu sai định dạng -> settingsError, không broadcast',
+            !!gotErrA && setsM.slice(nM2).every((s) => !s || s.floor !== 'khong-phai-hex'));
+          // Khôi phục mặc định -> broadcast bản DEFAULTS.
+          const nM3 = setsM.length;
+          roomA11.send('admin:settingsReset', {});
+          const gotReset = await waitFor(() => setsM.slice(nM3).find((s) => s && s.brightness === 1.38 && s.carpet === '#8a3049') || null,
+            10000, 'member nhận broadcast khôi phục mặc định').catch(() => null);
+          check('Server11: admin khôi phục mặc định -> broadcast bộ DEFAULTS',
+            !!gotReset && gotReset.banner === '', gotReset ? JSON.stringify(gotReset) : 'không nhận được');
+          await roomA11.leave();
+        }
+        await roomM11.leave();
+      } finally {
+        server11.kill('SIGTERM');
+      }
+    }
+
+    // --- 29c) Client tĩnh: panel admin + áp dụng cài đặt ---
+    {
+      const fsA = require('fs');
+      const htmlA = fsA.readFileSync(path.join(__dirname, '..', 'client', 'index.html'), 'utf8');
+      const mainA = fsA.readFileSync(path.join(__dirname, '..', 'client', 'main.js'), 'utf8');
+      check('AdminPanel client: overlay + nút mở + đủ 5 điều khiển (sáng/sàn/thảm/tường/banner)',
+        htmlA.includes('id="admin-overlay"') && htmlA.includes('id="admin-open-btn"')
+          && htmlA.includes('id="adm-bright"') && htmlA.includes('id="adm-floor"')
+          && htmlA.includes('id="adm-carpet"') && htmlA.includes('id="adm-wall"')
+          && htmlA.includes('id="adm-banner"'));
+      check('AdminPanel client: áp dụng vào đúng núm sẵn có (exposure + màu vật liệu + vẽ lại banner)',
+        mainA.includes('renderer.toneMappingExposure = s.brightness')
+          && mainA.includes('floorMat.color.set(s.floor)')
+          && mainA.includes('carpetMat.color.set(s.carpet)')
+          && mainA.includes('wallMat.color.set(s.wall)')
+          && mainA.includes('drawBanner(bannerCanvasEl.getContext'));
+      check('AdminPanel client: nút mở chỉ hiện với admin + mở panel qua luật một-overlay',
+        mainA.includes("adminOpenBtn.style.display = myRole === 'admin' ? 'inline-flex' : 'none'")
+          && mainA.includes("openLayer('admin')")
+          && mainA.includes("if (except !== 'admin' && adminOpen) closeAdminPanel();"));
+      check('AdminPanel client: nhận hallSettings từ server (join + broadcast) và gửi lưu qua room',
+        mainA.includes("room.onMessage('hallSettings'")
+          && mainA.includes("room.send('admin:settings', adminDraft)")
+          && mainA.includes("room.send('admin:settingsReset', {})"));
     }
   } catch (e) {
     check('Test hoàn thành không lỗi', false, e.message);

@@ -491,6 +491,12 @@ blobCanvas.width = 128; blobCanvas.height = 128;
 const blobTex = new THREE.CanvasTexture(blobCanvas);
 
 /* ============ Dựng sảnh (port nguyên xi từ Hall3D.tsx) ============ */
+// Tham chiếu vật liệu để Admin Panel lớp 1 nhuộm màu trực tiếp: sàn,
+// thảm đỏ, banner sân khấu (khai báo ngoài khối dựng để panel với tới).
+let floorMat = null;
+let carpetMat = null;
+let bannerCanvasEl = null;
+let bannerTexRef = null;
 // ---- Sàn gỗ sồi hun khói (texture ván gỗ vẽ 1 lần, canvas 512 cho nét) ----
 {
   const FS = 512;
@@ -519,12 +525,14 @@ const blobTex = new THREE.CanvasTexture(blobCanvas);
   floorTex.repeat.set(13, 12);
   floorTex.encoding = THREE.sRGBEncoding;
   floorTex.anisotropy = MAX_ANISO;
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(41, 37), new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.95 }));
+  floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.95 });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(41, 37), floorMat);
   floor.rotation.x = -Math.PI / 2;
   scene.add(floor);
   const diningTint = new THREE.Mesh(new THREE.PlaneGeometry(9.6, 12.6), flatMat(0x74513a));
   diningTint.rotation.x = -Math.PI / 2; diningTint.position.set(-14.9, 0.02, 9); scene.add(diningTint);
-  const carpet = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 24), flatMat(0x8a3049));
+  carpetMat = flatMat(0x8a3049);
+  const carpet = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 24), carpetMat);
   carpet.rotation.x = -Math.PI / 2; carpet.position.set(0, 0.025, 2); scene.add(carpet);
   const loungeRug = new THREE.Mesh(new THREE.PlaneGeometry(5.4, 4.6), flatMat(0x6f695e));
   loungeRug.rotation.x = -Math.PI / 2; loungeRug.position.set(16.1, 0.022, 9); scene.add(loungeRug);
@@ -686,6 +694,8 @@ box(STAGE.x * 2, STAGE.h, STAGE.zMax - STAGE.zMin, gradMat(COL.walnutTop, COL.wa
   const bannerTex = new THREE.CanvasTexture(bannerCanvas);
   bannerTex.encoding = THREE.sRGBEncoding;
   bannerTex.anisotropy = MAX_ANISO;
+  bannerCanvasEl = bannerCanvas; // Admin Panel lớp 1 vẽ lại chữ khi đổi cài đặt
+  bannerTexRef = bannerTex;
   const banner = new THREE.Mesh(new THREE.PlaneGeometry(16, 2.0), new THREE.MeshBasicMaterial({ map: bannerTex }));
   banner.position.set(0, 10.15, -17.95);
   scene.add(banner);
@@ -1657,6 +1667,9 @@ function showLogin(msg) {
   loginError.textContent = msg || '';
   loginOverlay.style.display = 'flex';
   logoutBtn.style.display = 'none';
+  adminOpenBtn.style.display = 'none';
+  adminOverlay.style.display = 'none';
+  adminOpen = false;
   feedbackBtn.style.display = 'none';
   chatOpenBtn.style.display = 'none';
   chatPanel.style.display = 'none';
@@ -1842,6 +1855,7 @@ async function connect() {
     hideLogin();
     document.getElementById('logout-label').textContent = 'Đăng xuất · ' + myName;
     logoutBtn.style.display = 'inline-flex';
+    adminOpenBtn.style.display = myRole === 'admin' ? 'inline-flex' : 'none';
     feedbackBtn.style.display = 'block';
     chatOpenBtn.style.display = 'flex';
     // Panel Pro theo mặc định của thiết bị (desktop mở, điện thoại đóng +
@@ -1903,6 +1917,15 @@ async function connect() {
     room.onMessage('incense:panelData', onPrayerPanelData);
     room.onMessage('welfare:data', renderWelfare);
     room.onMessage('notice:data', renderNotice);
+    // Cài đặt sảnh (Admin Panel lớp 1): server gửi lúc join + broadcast
+    // mỗi khi admin lưu -> áp dụng ngay, không tải lại trang.
+    room.onMessage('hallSettings', (msg) => {
+      applyHallSettings(msg);
+      if (adminOpen) admMsg.textContent = 'Đã áp dụng cài đặt mới';
+    });
+    room.onMessage('admin:settingsError', (msg) => {
+      if (adminOpen) admMsg.textContent = (msg && msg.msg) || 'Lưu cài đặt thất bại';
+    });
     room.onMessage('welfare:notify', () => {
       showToast('🤝 Trợ cấp xã hội: số dư dưới $10 — đã cấp lại $500');
     });
@@ -2310,6 +2333,7 @@ function closeLayers(except) {
   if (except !== 'chat' && chatOpen) setChatOpen(false);
   if (except !== 'npc' && npcPanelOpen) closeNpcPanel();
   if (except !== 'prayer' && prayerOpen) closePrayerPanel();
+  if (except !== 'admin' && adminOpen) closeAdminPanel();
   if (except !== 'pro' && proOpen) setProOpen(false);
   if (activeLayer && activeLayer !== except) activeLayer = null;
   refreshLayerChrome();
@@ -2319,6 +2343,98 @@ function openLayer(name) {
   activeLayer = name;
   refreshLayerChrome();
 }
+
+/* ============ Admin Panel LỚP 1 (chỉ tài khoản admin) ============ */
+// Cài đặt toàn cục: độ sáng (renderer.toneMappingExposure), màu sàn
+// (nhuộm lên texture gỗ), màu thảm, màu tường (nhuộm lên gradient kem),
+// chữ banner sân khấu. Server giữ bản chính (hallSettings.js) và
+// broadcast 'hallSettings' — client chỉ áp dụng. Nút mở panel CHỈ hiện
+// với admin; server vẫn kiểm tra role ở mọi thao tác lưu (ẩn UI không
+// phải là chốt chặn). Sửa trong panel = XEM TRƯỚC tại chỗ bằng bản nháp;
+// bấm Lưu mới gửi server; đóng mà chưa lưu -> sơn lại bản đã lưu.
+const HALL_SETTINGS_DEFAULTS = { brightness: 1.38, floor: '#ffffff', carpet: '#8a3049', wall: '#ffffff', banner: '' };
+let hallSettingsCurrent = { ...HALL_SETTINGS_DEFAULTS };
+let adminOpen = false;
+let adminDraft = null;
+const adminOverlay = document.getElementById('admin-overlay');
+const adminOpenBtn = document.getElementById('admin-open-btn');
+const admBright = document.getElementById('adm-bright');
+const admBrightVal = document.getElementById('adm-bright-val');
+const admFloor = document.getElementById('adm-floor');
+const admCarpet = document.getElementById('adm-carpet');
+const admWall = document.getElementById('adm-wall');
+const admBanner = document.getElementById('adm-banner');
+const admMsg = document.getElementById('admin-msg');
+
+function paintHallSettings(s) {
+  renderer.toneMappingExposure = s.brightness;
+  if (floorMat) floorMat.color.set(s.floor);
+  if (carpetMat) carpetMat.color.set(s.carpet);
+  wallMat.color.set(s.wall);
+  if (bannerCanvasEl && bannerTexRef) {
+    drawBanner(bannerCanvasEl.getContext('2d'), s.banner);
+    bannerTexRef.needsUpdate = true;
+  }
+}
+function applyHallSettings(s) {
+  if (!s) return;
+  hallSettingsCurrent = { ...HALL_SETTINGS_DEFAULTS, ...s };
+  paintHallSettings(hallSettingsCurrent);
+  if (adminOpen) { adminDraft = { ...hallSettingsCurrent }; syncAdminPanelInputs(); }
+}
+function syncAdminPanelInputs() {
+  const d = adminDraft || hallSettingsCurrent;
+  admBright.value = d.brightness;
+  admBrightVal.textContent = Number(d.brightness).toFixed(2);
+  admFloor.value = d.floor;
+  admCarpet.value = d.carpet;
+  admWall.value = d.wall;
+  admBanner.value = d.banner || '';
+}
+function readAdminDraft() {
+  adminDraft = {
+    brightness: Number(admBright.value),
+    floor: admFloor.value,
+    carpet: admCarpet.value,
+    wall: admWall.value,
+    banner: admBanner.value,
+  };
+  admBrightVal.textContent = Number(adminDraft.brightness).toFixed(2);
+  paintHallSettings(adminDraft); // xem trước tại chỗ — CHƯA lưu server
+}
+function openAdminPanel() {
+  if (myRole !== 'admin') return;
+  openLayer('admin');
+  adminOpen = true;
+  adminDraft = { ...hallSettingsCurrent };
+  admMsg.textContent = '';
+  syncAdminPanelInputs();
+  adminOverlay.style.display = 'flex';
+}
+function closeAdminPanel() {
+  adminOpen = false;
+  adminDraft = null;
+  adminOverlay.style.display = 'none';
+  layerClosed('admin');
+  paintHallSettings(hallSettingsCurrent); // bỏ xem trước chưa lưu
+}
+adminOpenBtn.addEventListener('click', openAdminPanel);
+document.getElementById('adm-close').addEventListener('click', closeAdminPanel);
+adminOverlay.addEventListener('click', (e) => { if (e.target === adminOverlay) closeAdminPanel(); });
+for (const el of [admBright, admFloor, admCarpet, admWall, admBanner]) {
+  el.addEventListener('input', readAdminDraft);
+}
+document.getElementById('adm-save').addEventListener('click', () => {
+  if (!room || myRole !== 'admin') return;
+  readAdminDraft();
+  admMsg.textContent = 'Đang lưu…';
+  room.send('admin:settings', adminDraft);
+});
+document.getElementById('adm-reset').addEventListener('click', () => {
+  if (!room || myRole !== 'admin') return;
+  admMsg.textContent = 'Đang khôi phục mặc định…';
+  room.send('admin:settingsReset', {});
+});
 
 /* ============ Panel trade ============
    Quyền trade theo TÀI KHOẢN: chỉ tài khoản đăng ký bằng Telegram (DB)
@@ -3488,6 +3604,7 @@ function loop(now) {
       else if (welfareOpen) closeWelfare();
       else if (shelfOpen) closeShelf();
       else if (closetOpen) closeCloset();
+      else if (adminOpen) closeAdminPanel();
       else {
         const it = nearestInteractable();
         if (it) {
@@ -3530,7 +3647,7 @@ function loop(now) {
   // Khóa di chuyển + nhảy khi: cutscene dâng hương đang chạy, hoặc overlay
   // kệ sách / kho dụng cụ / trợ cấp đang mở — lúc đó WASD + joystick chỉ
   // phục vụ giao diện overlay, TUYỆT ĐỐI không đẩy nhân vật đi.
-  if (cutscene || shelfOpen || closetOpen || welfareOpen || prayerOpen || noticeOpen) { ix = 0; iz = 0; input.jump = false; }
+  if (cutscene || shelfOpen || closetOpen || welfareOpen || prayerOpen || noticeOpen || adminOpen) { ix = 0; iz = 0; input.jump = false; }
   // Joystick điều hướng quạt sách: gạt ngang quá ngưỡng 0.55 thì bước
   // chọn 1 cuốn, chống dội 260ms mỗi bước (giữ gạt = bước tiếp theo nhịp).
   if (shelfOpen && !readerOpen && Math.abs(joyVec.x) > 0.55 && now - lastJoyStep > 260) {
