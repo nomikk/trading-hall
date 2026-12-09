@@ -224,6 +224,8 @@ button.ghost { background: transparent; border: 1px solid #6b543a !important; co
   padding: 11px 12px; font-size: 15px; width: 100%;
 }
 #login-error { min-height: 16px; color: #f6465d; font-size: 12.5px; text-align: center; }
+.remember-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #cbb894; cursor: pointer; }
+#login-form .remember-row input { width: auto; padding: 0; accent-color: #b98a4a; }
 #login-btn {
   background: #b98a4a; color: #241b12; border: 0; border-radius: 9px; padding: 12px 0;
   font-size: 15px; font-weight: 800; cursor: pointer;

@@ -73,6 +73,23 @@ app.post('/login', async (req, res) => {
 // admin): [{ username, online }]. Trang đăng nhập poll mỗi 3 giây.
 app.get('/accounts-status', (req, res) => res.json(accounts.accountsStatus()));
 
+// Xác thực token phiên + trả thông tin tài khoản của CHÍNH token đó.
+// Client dùng để khôi phục phiên "ghi nhớ đăng nhập" lúc mở trang: token
+// còn hiệu lực -> 200 kèm role/canTrade/needsName để vào thẳng sảnh;
+// sai/hết hạn (TTL 30 ngày ở accounts.js) -> 401 để client xóa bản lưu
+// trong localStorage và hiện form đăng nhập bình thường.
+app.get('/me', (req, res) => {
+  const acc = accounts.auth(tokenFrom(req));
+  if (!acc) return res.status(401).json({ error: 'Phiên đăng nhập không còn hiệu lực' });
+  return res.json({
+    username: acc.username,
+    displayName: acc.displayName,
+    role: acc.role,
+    needsName: !!acc.needsName,
+    canTrade: acc.isDb ? true : acc.role === 'admin',
+  });
+});
+
 // Đăng nhập nhanh 1 chạm cho tài khoản test: CHỈ test1..test5 (admin -> 403),
 // tài khoản đang online -> 409. Vẫn phải qua onAuth chống trùng khi join.
 app.post('/quick-login', (req, res) => {

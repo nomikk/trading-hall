@@ -70,6 +70,11 @@
 //     spellcheck) ở ô username + password + trim/hạ chữ thường username
 //     khi submit ở client — khẳng định tĩnh trên source (mục backlog để
 //     dành, Diego hô làm 09/12/2026).
+// 26) Ghi nhớ đăng nhập (Diego yêu cầu 09/12/2026, thay luật cũ không lưu
+//     token bền): ô chọn mặc định BẬT; lưu TOKEN (không mật khẩu) vào
+//     localStorage; mở trang khôi phục qua GET /me (token sai/hết hạn ->
+//     401); đăng xuất xóa bản lưu. Production /me trên server chính +
+//     khẳng định tĩnh luồng client.
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -3108,6 +3113,59 @@ async function main() {
       const nameTag = (htmlL.match(/<input id="name-input"[^>]*>/) || [''])[0];
       check('Login: ô TÊN HIỂN THỊ không bị gắn autocapitalize (viết hoa là đúng cho tên người)',
         !!nameTag && !nameTag.includes('autocapitalize'), nameTag);
+    }
+
+    // --- 26) Ghi nhớ đăng nhập: GET /me (production) + luồng client ---
+    {
+      const meOk = await fetch(`http://localhost:${PORT}/me`, {
+        headers: { 'X-Auth-Token': loginA.body.token },
+      });
+      const meBody = await meOk.json().catch(() => ({}));
+      check('Remember: GET /me bằng token hợp lệ -> 200 + đúng tài khoản/role/canTrade',
+        meOk.status === 200 && meBody.username === 'test1' && meBody.role === 'member'
+          && meBody.canTrade === false && meBody.needsName === false,
+        `status=${meOk.status}, body=${JSON.stringify(meBody)}`);
+      const meBad = await fetch(`http://localhost:${PORT}/me`, {
+        headers: { 'X-Auth-Token': 'token-khong-ton-tai-123456' },
+      });
+      check('Remember: GET /me bằng token sai -> 401 (client sẽ xóa bản lưu)',
+        meBad.status === 401, `status=${meBad.status}`);
+      const meNone = await fetch(`http://localhost:${PORT}/me`);
+      check('Remember: GET /me không token -> 401', meNone.status === 401, `status=${meNone.status}`);
+      const ADMIN_PW26 = process.env.HALL_ADMIN_PASSWORD;
+      if (ADMIN_PW26) {
+        const lgMeAdmin = await login('admin', ADMIN_PW26);
+        const meAdmin = await fetch(`http://localhost:${PORT}/me`, {
+          headers: { 'X-Auth-Token': lgMeAdmin.body.token },
+        });
+        const meAdminBody = await meAdmin.json().catch(() => ({}));
+        check('Remember: GET /me của admin -> role=admin + canTrade=true',
+          meAdmin.status === 200 && meAdminBody.role === 'admin' && meAdminBody.canTrade === true,
+          JSON.stringify(meAdminBody));
+      } else {
+        console.log('SKIP  Remember: /me admin (thiếu env HALL_ADMIN_PASSWORD)');
+      }
+      // Luồng client (tĩnh): ô chọn mặc định bật, lưu token có điều kiện
+      // theo ô chọn, khôi phục qua /me lúc boot, đăng xuất xóa bản lưu,
+      // và TUYỆT ĐỐI không có dòng nào lưu mật khẩu vào localStorage.
+      const fsR = require('fs');
+      const htmlR = fsR.readFileSync(path.join(__dirname, '..', 'client', 'index.html'), 'utf8');
+      const mainR = fsR.readFileSync(path.join(__dirname, '..', 'client', 'main.js'), 'utf8');
+      const cbTag = (htmlR.match(/<input type="checkbox" id="login-remember"[^>]*>/) || [''])[0];
+      check('Remember client: ô "Ghi nhớ đăng nhập" có mặt và mặc định BẬT (checked)',
+        !!cbTag && cbTag.includes('checked'), cbTag);
+      check('Remember client: rememberToken chỉ lưu token khi ô chọn đang bật',
+        mainR.includes("if (token && cb && cb.checked) localStorage.setItem(REMEMBER_KEY, token);"));
+      check('Remember client: boot khôi phục qua GET /me bằng token đã lưu + gọi bootAuth()',
+        mainR.includes("fetch('/me', { headers: { 'X-Auth-Token': saved } })")
+          && mainR.includes('bootAuth();'));
+      const logoutSrc = (mainR.match(/logoutBtn\.addEventListener\('click', \(\) => \{[\s\S]*?\}\);/) || [''])[0];
+      check('Remember client: nút Đăng xuất xóa bản ghi nhớ (forgetToken trong handler)',
+        logoutSrc.includes('forgetToken();'), logoutSrc.slice(0, 80));
+      check('Remember client: KHÔNG lưu mật khẩu vào localStorage ở bất kỳ đâu',
+        !/localStorage\.setItem\([^)]*pass/i.test(mainR));
+      check('Remember client: luật cũ "mỗi lần mở trang đăng nhập lại" đã gỡ khỏi boot',
+        !mainR.includes('Không lưu phiên: mỗi lần mở trang đều phải đăng nhập lại'));
     }
   } catch (e) {
     check('Test hoàn thành không lỗi', false, e.message);

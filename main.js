@@ -1619,9 +1619,27 @@ function showToast(text) {
 /* ============ Đăng nhập + kết nối Colyseus ============ */
 // Phải đăng nhập mới vào được sảnh: POST /login lấy token, join phòng kèm
 // token — server kiểm tra ở onAuth và lấy tên/role TỪ TÀI KHOẢN.
-// KHÔNG lưu token bền: mỗi lần mở trang là đăng nhập lại (Diego yêu cầu,
-// tránh trùng tài khoản giữa các máy). Xóa luôn key 'hall_token' cũ nếu còn.
-try { localStorage.removeItem('hall_token'); } catch { /* bỏ qua */ }
+// GHI NHỚ ĐĂNG NHẬP (Diego đổi ý 09/12/2026 — thay luật cũ "không lưu
+// token bền"): đăng nhập thành công + ô "Ghi nhớ đăng nhập" đang chọn
+// (mặc định BẬT) -> lưu TOKEN PHIÊN vào localStorage (TUYỆT ĐỐI không
+// lưu mật khẩu). Token phía server có TTL 30 ngày + tự dọn (accounts.js).
+// Mở trang: có token đã lưu -> GET /me kiểm tra hiệu lực -> còn hạn thì
+// vào thẳng; bị 401 (hết hạn/sai) -> xóa bản lưu, hiện form bình thường;
+// lỗi mạng -> GIỮ bản lưu, hiện form để đăng nhập tay. Đăng xuất -> xóa.
+const REMEMBER_KEY = 'hall_token';
+function storedToken() {
+  try { return localStorage.getItem(REMEMBER_KEY) || ''; } catch { return ''; }
+}
+function forgetToken() {
+  try { localStorage.removeItem(REMEMBER_KEY); } catch { /* bỏ qua */ }
+}
+function rememberToken(token) {
+  try {
+    const cb = document.getElementById('login-remember');
+    if (token && cb && cb.checked) localStorage.setItem(REMEMBER_KEY, token);
+    else forgetToken();
+  } catch { /* trình duyệt chặn localStorage: phiên chỉ ở RAM trang */ }
+}
 const statusEl = document.getElementById('conn-status');
 const countEl = document.getElementById('player-count');
 const loginOverlay = document.getElementById('login-overlay');
@@ -1675,7 +1693,8 @@ loginForm.addEventListener('submit', async (e) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.token) throw new Error(data.error || 'Đăng nhập thất bại');
-    authToken = data.token; // chỉ giữ trong RAM của trang, không lưu bền
+    authToken = data.token;
+    rememberToken(data.token); // ghi nhớ nếu ô chọn đang bật (mặc định bật)
     myName = data.displayName || username;
     myRole = data.role || 'member';
     myCanTrade = data.canTrade === true;
@@ -1694,6 +1713,7 @@ loginForm.addEventListener('submit', async (e) => {
 
 logoutBtn.addEventListener('click', () => {
   authToken = '';
+  forgetToken(); // đăng xuất = xóa luôn bản ghi nhớ trên máy này
   if (room) { try { room.leave(); } catch { /* bỏ qua */ } room = null; }
   location.reload();
 });
@@ -1743,7 +1763,8 @@ async function quickLogin(username) {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.token) throw new Error(data.error || 'Đăng nhập nhanh thất bại');
-    authToken = data.token; // chỉ giữ trong RAM của trang, không lưu bền
+    authToken = data.token;
+    rememberToken(data.token); // vào nhanh cũng tôn trọng ô "Ghi nhớ đăng nhập"
     myName = data.displayName || username;
     myRole = data.role || 'member';
     myCanTrade = data.canTrade === true;
@@ -3699,8 +3720,33 @@ function loop(now) {
 }
 requestAnimationFrame(loop);
 window.__hallBooted = true;
-// Không lưu phiên: mỗi lần mở trang đều phải đăng nhập lại.
-showLogin();
+// Mở trang: thử khôi phục phiên "ghi nhớ đăng nhập" trước; không có token
+// đã lưu / token bị server từ chối -> hiện form đăng nhập như bình thường.
+async function bootAuth() {
+  const saved = storedToken();
+  if (!saved) { showLogin(); return; }
+  statusEl.textContent = '🔄 Đang khôi phục phiên đăng nhập…';
+  let data = null;
+  let rejected = false;
+  try {
+    const res = await fetch('/me', { headers: { 'X-Auth-Token': saved } });
+    if (res.ok) data = await res.json().catch(() => null);
+    else if (res.status === 401) rejected = true;
+  } catch { /* lỗi mạng: giữ bản lưu, hiện form để đăng nhập tay */ }
+  if (!data) {
+    if (rejected) forgetToken();
+    showLogin();
+    return;
+  }
+  authToken = saved;
+  myName = data.displayName || data.username || myName;
+  myRole = data.role || 'member';
+  myCanTrade = data.canTrade === true;
+  applyTradePerm();
+  if (data.needsName) { hideLogin(); showNameOverlay(); return; }
+  await connect();
+}
+bootAuth();
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
