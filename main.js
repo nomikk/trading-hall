@@ -1915,6 +1915,7 @@ async function connect() {
     room.onMessage('incense:denied', onIncenseDenied);
     room.onMessage('incense:event', onIncenseEvent);
     room.onMessage('incense:panelData', onPrayerPanelData);
+    room.onMessage('incense:preloadData', onPrayerPreloadData);
     room.onMessage('welfare:data', renderWelfare);
     room.onMessage('notice:data', renderNotice);
     // Cài đặt sảnh (Admin Panel lớp 1): server gửi lúc join + broadcast
@@ -1929,6 +1930,18 @@ async function connect() {
     room.onMessage('welfare:notify', () => {
       showToast('🤝 Trợ cấp xã hội: số dư dưới $10 — đã cấp lại $500');
     });
+    // PRELOAD khấn (Diego 10/12): nạp trước nội dung bảng khấn + làm
+    // ấm texture bong bóng NGAY khi vào sảnh — người chơi còn phải đi
+    // bộ tới lư hương nên tới nơi là mở bảng/bong bóng hiện tức thì.
+    // Phiên vào sảnh mới (kể cả tài khoản khác trên cùng trình duyệt)
+    // luôn bắt đầu với cache rỗng để nạp đúng kết quả chờ của chính
+    // tài khoản này; reconnect cùng tài khoản nhận lại nguyên kết quả
+    // chờ phía server (khóa theo username, không roll lại).
+    prayerCache = null;
+    prayerPreloadBusy = false;
+    if (prayerPreloadTimer) { clearTimeout(prayerPreloadTimer); prayerPreloadTimer = null; }
+    requestPrayerPreload();
+    warmupPrayerAssets();
     room.onLeave(() => { statusEl.textContent = '🔴 Mất kết nối — tải lại trang để vào lại'; });
   } catch (e) {
     room = null;
@@ -3096,13 +3109,109 @@ let cinePos = null;    // vị trí camera điện ảnh (nội suy mềm)
 let camBlend = null;   // { from, t } — lướt camera về góc thường sau cutscene
 let incenseCdUntil = 0; // mốc performance.now() hết cooldown của CHÍNH MÌNH
 
-/* ---- Bảng chọn lời khấn (backlog Mục 1): E ở lư -> xin server cấp bảng
+/* ---- Bảng chọn lời khấn (backlog Mục 1): E ở lư -> server cấp bảng
    (server quyết ô hiếm theo PnL); chọn 1 câu mới bắt đầu nghi lễ. Đóng
    bảng không chọn -> không tốn cooldown (cooldown chỉ chạy khi offer
-   được server nhận). ---- */
+   được server nhận).
+   PRELOAD (Diego 10/12): nội dung bảng được nạp TRƯỚC ngay khi vào
+   sảnh qua 'incense:preload' (server ghim kết quả roll chờ từ thời
+   điểm đó — xem obtainPanelEntry phía server) và DOM nút bấm dựng sẵn
+   một lần, nên mở bảng tại lư = hiện ngay từ bản nạp sẵn, 0 lần chờ
+   server, 0 lần tạo DOM. Chỉ khi bản nạp sẵn chưa về kịp (mạng chậm /
+   đang cooldown lúc vào sảnh) mới quay về đường xin 'incense:panel'
+   như cũ. ---- */
 const prayerOverlay = document.getElementById('prayer-overlay');
 const prayerList = document.getElementById('prayer-list');
 let prayerOpen = false;
+// DOM nút khấn dựng SẴN một lần: 6 nút câu thường (nội dung cố định từ
+// PrayerMath — bản client bị test khóa giống hệt bản server) + 1 nút
+// câu hiếm (ẩn cho tới khi có dữ liệu) + 1 dòng trạng thái chờ.
+const prayerCommonBtns = [];
+let prayerRareBtn = null;
+let prayerNoteEl = null;
+function buildPrayerButtons() {
+  prayerList.innerHTML = '';
+  const mk = (rare) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'prayer-btn' + (rare ? ' rare' : '');
+    b.addEventListener('click', () => {
+      const text = b.dataset.text;
+      if (!text) return;
+      closePrayerPanel();
+      startIncense({ text, rare });
+    });
+    prayerList.appendChild(b);
+    return b;
+  };
+  for (const t of (PM ? PM.PRAYER_COMMON : [])) {
+    const b = mk(false);
+    b.dataset.text = t;
+    b.textContent = t;
+    prayerCommonBtns.push(b);
+  }
+  prayerRareBtn = mk(true);
+  prayerRareBtn.style.display = 'none';
+  prayerNoteEl = document.createElement('p');
+  prayerNoteEl.className = 'wf-empty';
+  prayerNoteEl.style.display = 'none';
+  prayerList.appendChild(prayerNoteEl);
+}
+buildPrayerButtons();
+// Điền dữ liệu vào các nút CÓ SẴN (không tạo DOM mới): câu hiếm có thì
+// hiện nút hiếm với đúng câu đó, không thì ẩn.
+function renderPrayerPanel(data) {
+  for (const b of prayerCommonBtns) b.style.display = '';
+  if (prayerNoteEl) prayerNoteEl.style.display = 'none';
+  if (data && data.rare) {
+    prayerRareBtn.dataset.text = data.rare;
+    prayerRareBtn.innerHTML = '';
+    const tag = document.createElement('span');
+    tag.className = 'prayer-rare-tag';
+    tag.textContent = '★ HIẾM — CHÁY TÀI KHOẢN';
+    prayerRareBtn.appendChild(tag);
+    prayerRareBtn.appendChild(document.createElement('br'));
+    prayerRareBtn.appendChild(document.createTextNode(data.rare));
+    prayerRareBtn.style.display = '';
+  } else {
+    prayerRareBtn.dataset.text = '';
+    prayerRareBtn.style.display = 'none';
+  }
+}
+function showPrayerLoading() {
+  for (const b of prayerCommonBtns) b.style.display = 'none';
+  if (prayerRareBtn) prayerRareBtn.style.display = 'none';
+  if (prayerNoteEl) { prayerNoteEl.textContent = 'Đang xin bảng khấn…'; prayerNoteEl.style.display = ''; }
+}
+/* Cache nội dung bảng đã nạp trước. Nội dung này CHỈ đổi khi chính
+   mình khấn xong (server tiêu thụ kết quả roll chờ) — ngoài thời điểm
+   đó server luôn giữ nguyên một kết quả chờ cho tài khoản, nên cache
+   không bao giờ cũ sai. Khấn xong -> xóa cache + hẹn nạp lại sau khi
+   hết cooldown để lần mở kế tiếp cũng tức thì. */
+let prayerCache = null; // { common, rare } | null
+let prayerPreloadBusy = false;
+let prayerPreloadTimer = null;
+function requestPrayerPreload() {
+  if (!room || prayerCache || prayerPreloadBusy) return;
+  prayerPreloadBusy = true;
+  room.send('incense:preload', {});
+}
+function schedulePrayerPreload(delayMs) {
+  if (prayerPreloadTimer) clearTimeout(prayerPreloadTimer);
+  prayerPreloadTimer = setTimeout(() => { prayerPreloadTimer = null; requestPrayerPreload(); }, Math.max(0, delayMs || 0));
+}
+function onPrayerPreloadData(msg) {
+  prayerPreloadBusy = false;
+  if (!msg || msg.error === 'far') return;
+  if (msg.error === 'cooldown') {
+    // Vào sảnh lúc còn cooldown (vừa khấn xong ở phiên trước): chưa có
+    // gì để ghim — hẹn nạp ngay khi cooldown hết.
+    incenseCdUntil = performance.now() + (msg.remainMs || 0);
+    schedulePrayerPreload((msg.remainMs || 0) + 400);
+    return;
+  }
+  prayerCache = { common: msg.common || [], rare: msg.rare || null };
+}
 function openPrayerPanel() {
   if (cutscene || !room) return;
   if (performance.now() < incenseCdUntil) {
@@ -3111,8 +3220,9 @@ function openPrayerPanel() {
   }
   openLayer('prayer');
   prayerOpen = true;
-  prayerList.innerHTML = '<p class="wf-empty">Đang xin bảng khấn…</p>';
   prayerOverlay.style.display = 'flex';
+  if (prayerCache) { renderPrayerPanel(prayerCache); return; }
+  showPrayerLoading();
   room.send('incense:panel', {});
 }
 function closePrayerPanel() {
@@ -3127,35 +3237,33 @@ function onPrayerPanelData(msg) {
   if (msg.error === 'far') { closePrayerPanel(); showToast('Lại gần lư hương hơn mới dâng hương được'); return; }
   if (msg.error === 'cooldown') {
     incenseCdUntil = performance.now() + (msg.remainMs || 0);
+    schedulePrayerPreload((msg.remainMs || 0) + 400);
     closePrayerPanel();
     showToast(`Mới dâng hương xong, đợi thêm ${Math.max(1, Math.ceil((msg.remainMs || 0) / 1000))}s`);
     return;
   }
-  prayerList.innerHTML = '';
-  const addBtn = (text, rare) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'prayer-btn' + (rare ? ' rare' : '');
-    if (rare) {
-      const tag = document.createElement('span');
-      tag.className = 'prayer-rare-tag';
-      tag.textContent = '★ HIẾM — CHÁY TÀI KHOẢN';
-      b.appendChild(tag);
-      b.appendChild(document.createElement('br'));
-    }
-    b.appendChild(document.createTextNode(text));
-    b.addEventListener('click', () => { closePrayerPanel(); startIncense({ text, rare: !!rare }); });
-    prayerList.appendChild(b);
-  };
-  for (const t of msg.common || []) addBtn(t, false);
-  if (msg.rare) addBtn(msg.rare, true);
+  // Đường dự phòng (chưa có bản nạp sẵn): nhận xong thì LƯU CACHE luôn
+  // — các lần mở sau dùng lại, không hỏi server nữa.
+  prayerCache = { common: msg.common || [], rare: msg.rare || null };
+  renderPrayerPanel(prayerCache);
 }
 
 /* ---- Bong bóng lời khấn trên đầu người khấn (Mục 1): sprite canvas
    gắn vào group của avatar (của mình hoặc remote), hiện suốt cutscene
-   + ~3s sau (tổng ~8.75s kể từ sự kiện). Thường = nền xám, hiếm = đỏ. ---- */
+   + ~3s sau (tổng ~8.75s kể từ sự kiện). Thường = nền xám, hiếm = đỏ.
+   PRELOAD (Diego 10/12): texture của bong bóng được raster + upload
+   GPU TRƯỚC cho cả 11 kết hợp hợp lệ duy nhất (6 câu thường nền xám +
+   5 câu hiếm nền đỏ — server chỉ broadcast câu trong hai danh sách
+   này) ngay lúc vào sảnh và GIỮ trong cache; lúc khấn thật chỉ tạo
+   Sprite + SpriteMaterial (rẻ) rồi gắn texture đã sẵn, không còn
+   raster canvas + upload texture ngay giữa cutscene. Mỗi texture
+   640x256 RGBA ≈ 0,63MB -> 11 texture ≈ 7MB GPU cố định, không phát
+   sinh thêm (tắt mipmaps cho riêng texture bong bóng). Câu lạ ngoài
+   hai danh sách (không xảy ra qua broadcast đã kiểm chứng) đi đường
+   cũ: texture dùng một lần, dispose khi ẩn. ---- */
 const speechBubbles = new Map(); // khóa sessionId|'me' -> { sprite, group, until }
-function makeBubbleSprite(text, rare) {
+const bubbleTexCache = new Map(); // khóa 'C|text' / 'R|text' -> CanvasTexture (giữ vĩnh viễn, KHÔNG dispose)
+function drawBubbleCanvas(text, rare) {
   const c = document.createElement('canvas');
   c.width = 640; c.height = 256;
   const g = c.getContext('2d');
@@ -3176,11 +3284,65 @@ function makeBubbleSprite(text, rare) {
   g.fillStyle = '#ffffff';
   g.textAlign = 'center'; g.textBaseline = 'middle';
   shown.forEach((ln, i) => g.fillText(ln, 320, 108 - h / 2 + 22 + i * 44 + 2));
-  const tex = new THREE.CanvasTexture(c);
+  return c;
+}
+function bubbleTexture(text, rare) {
+  const key = (rare ? 'R|' : 'C|') + text;
+  let tex = bubbleTexCache.get(key);
+  if (tex) return tex;
+  tex = new THREE.CanvasTexture(drawBubbleCanvas(text, rare));
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearFilter;
+  bubbleTexCache.set(key, tex);
+  return tex;
+}
+function isCachedBubbleTex(tex) {
+  for (const t of bubbleTexCache.values()) if (t === tex) return true;
+  return false;
+}
+function makeBubbleSprite(text, rare) {
+  const cacheable = !!PM && (rare ? PM.PRAYER_RARE : PM.PRAYER_COMMON).includes(text);
+  const tex = cacheable ? bubbleTexture(text, rare) : new THREE.CanvasTexture(drawBubbleCanvas(text, rare));
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false }));
   sp.scale.set(3.4, 1.36, 1);
   sp.position.y = 3.3;
   return sp;
+}
+/* Làm ấm tài nguyên khấn NGAY khi vào sảnh (gọi từ connect): raster +
+   ép upload GPU cả 11 texture bong bóng, rồi render thử 2 sprite đại
+   diện (xám + đỏ, thu nhỏ gần như vô hình tại vị trí lư,
+   frustumCulled=false nên chắc chắn vào đường render) trong ~1,5s để
+   khóa nốt đường gắn texture/material của bong bóng trước lần khấn
+   đầu. Chương trình shader của SpriteMaterial vốn đã được biên dịch
+   từ đầu phiên (nhãn tên avatar + thẻ bận của Mây đều là sprite) và
+   khói lư dùng material đã render liên tục từ lúc nạp sảnh — hai
+   nguồn đó không nằm trên đường khựng của lần khấn đầu. */
+let prayerWarmed = false;
+function warmupPrayerAssets() {
+  if (prayerWarmed || !PM) return;
+  prayerWarmed = true;
+  for (const t of PM.PRAYER_COMMON) bubbleTexture(t, false);
+  for (const t of PM.PRAYER_RARE) bubbleTexture(t, true);
+  if (renderer && typeof renderer.initTexture === 'function') {
+    for (const tex of bubbleTexCache.values()) {
+      try { renderer.initTexture(tex); } catch { /* ép upload lỗi -> texture tự upload ở lần render đầu, bỏ qua */ }
+    }
+  }
+  try {
+    const grp = new THREE.Group();
+    grp.position.set(INCENSE_POS.x, 1.5, INCENSE_POS.z);
+    for (const [text, rare] of [[PM.PRAYER_COMMON[0], false], [PM.PRAYER_RARE[0], true]]) {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: bubbleTexture(text, rare), transparent: true, depthWrite: false }));
+      sp.scale.set(0.01, 0.004, 1);
+      sp.frustumCulled = false;
+      grp.add(sp);
+    }
+    scene.add(grp);
+    setTimeout(() => {
+      scene.remove(grp);
+      grp.children.forEach((sp) => { if (sp.material) sp.material.dispose(); });
+    }, 1500);
+  } catch { /* làm ấm chỉ là tối ưu — lỗi thì đường chính vẫn chạy như cũ */ }
 }
 function showSpeechBubble(key, text, rare) {
   let group = null;
@@ -3197,7 +3359,9 @@ function hideSpeechBubble(key) {
   if (!b) return;
   speechBubbles.delete(key);
   if (b.sprite.parent) b.sprite.parent.remove(b.sprite);
-  if (b.sprite.material && b.sprite.material.map) b.sprite.material.map.dispose();
+  // Texture trong cache preload (11 texture cố định) KHÔNG dispose —
+  // giữ để lần khấn sau dùng lại; chỉ texture dùng một lần mới dispose.
+  if (b.sprite.material && b.sprite.material.map && !isCachedBubbleTex(b.sprite.material.map)) b.sprite.material.map.dispose();
   if (b.sprite.material) b.sprite.material.dispose();
 }
 function tickSpeechBubbles(now) {
@@ -3211,6 +3375,13 @@ function startIncense(prayer) {
   if (performance.now() < incenseCdUntil) return; // đang cooldown: im lặng bỏ qua
   const anim = Math.random() < pLay(myPnl()) ? 'lay' : 'vai';
   room.send('incense:offer', { anim, prayer: prayer || null });
+  // Nghi lễ bắt đầu = server TIÊU THỤ kết quả roll chờ (nếu offer đạt):
+  // bản nạp sẵn hết hiệu lực — xóa cache và hẹn nạp lượt mới ngay khi
+  // hết cooldown để lần mở bảng kế tiếp cũng tức thì. Nếu offer bị
+  // denied (xa/cooldown) server chưa tiêu thụ, preload hẹn lại sẽ nhận
+  // NGUYÊN kết quả chờ cũ — vẫn đúng.
+  prayerCache = null;
+  schedulePrayerPreload(INCENSE_CD_MS + 600);
   // Khung camera fit-to-frame (Mục 2): trung điểm người<->lư + khoảng
   // cách theo FOV, tính tại vị trí đứng hiện tại.
   const frame = PM ? PM.incenseCamFrame(state.pos.x, state.pos.z, INCENSE_POS.x, INCENSE_POS.z, camera.fov)
@@ -3243,7 +3414,10 @@ function onIncenseDenied(msg) {
   if (!msg) return;
   // Đồng bộ cooldown phía client theo đúng remainMs server trả; bị từ
   // chối vì XA thì server không tính cooldown -> xóa mốc lạc quan.
-  if (msg.reason === 'cooldown') incenseCdUntil = performance.now() + (msg.remainMs || 0);
+  if (msg.reason === 'cooldown') {
+    incenseCdUntil = performance.now() + (msg.remainMs || 0);
+    schedulePrayerPreload((msg.remainMs || 0) + 400);
+  }
   else if (msg.reason === 'far') incenseCdUntil = 0;
   if (msg.reason === 'far') showToast('Lại gần lư hương hơn mới dâng hương được');
   else if (msg.reason === 'prayer') showToast('Lời khấn không hợp lệ — mở lại bảng chọn khấn nhé');

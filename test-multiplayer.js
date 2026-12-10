@@ -88,6 +88,14 @@
 //     bền qua adapter settings; validate ở server; CHỈ admin lưu được
 //     (server kiểm role), lưu xong broadcast cho cả phòng; khôi phục
 //     mặc định. Production server11 + unit store/validate.
+// 30) Preload khấn (Diego 10/12/2026): 'incense:preload' nạp trước nội
+//     dung bảng lúc vào sảnh — không kiểm khoảng cách, ghim kết quả
+//     roll chờ từ thời điểm đó (panel tại lư trả đúng kết quả đó,
+//     reconnect preload lại vẫn nguyên — không đường roll lại); giả
+//     mạo từ bản nạp sẵn bị denied; đang cooldown thì preload bị từ
+//     chối. Phía client (tĩnh): mở bảng dùng cache + DOM dựng sẵn +
+//     texture bong bóng cache/làm ấm, ẩn bong bóng không dispose
+//     texture cache. Production trên server chính bằng test5.
 // Chạy: npm run test:mp
 
 const { spawn } = require('child_process');
@@ -933,6 +941,37 @@ async function main() {
     check('prayerMath.js hai bản server/client giống hệt nhau',
       fs.readFileSync(path.join(__dirname, '..', 'server', 'prayerMath.js'), 'utf8')
         === fs.readFileSync(path.join(__dirname, '..', 'client', 'prayerMath.js'), 'utf8'));
+    // Preload khấn (Diego 10/12): client nạp trước nội dung bảng lúc
+    // vào sảnh (incense:preload), mở bảng dùng CACHE (0 lần chờ server),
+    // DOM nút dựng sẵn một lần (buildPrayerButtons), texture bong bóng
+    // giữ trong cache + làm ấm lúc connect (warmupPrayerAssets) và
+    // hideSpeechBubble KHÔNG dispose texture đã cache.
+    check('Preload client: connect() kích hoạt nạp trước bảng khấn + làm ấm tài nguyên khấn',
+      clientMain2.includes("room.send('incense:preload', {})")
+        && clientMain2.includes("room.onMessage('incense:preloadData', onPrayerPreloadData)")
+        && clientMain2.includes('requestPrayerPreload();')
+        && clientMain2.includes('warmupPrayerAssets();'));
+    {
+      const opStart = clientMain2.indexOf('function openPrayerPanel()');
+      const opEnd = opStart >= 0 ? clientMain2.indexOf('\n}', opStart) : -1;
+      const opSrc = opStart >= 0 && opEnd > opStart ? clientMain2.slice(opStart, opEnd) : '';
+      check('Preload client: mở bảng có cache -> render ngay từ cache, KHÔNG gửi xin server',
+        opSrc.includes('if (prayerCache) { renderPrayerPanel(prayerCache); return; }')
+          && opSrc.includes("room.send('incense:panel', {})"),
+        opSrc ? '' : 'không tìm thấy openPrayerPanel');
+      check('Preload client: DOM nút khấn dựng sẵn 1 lần (buildPrayerButtons chạy ngay, render chỉ điền dữ liệu)',
+        clientMain2.includes('function buildPrayerButtons()')
+          && clientMain2.includes('buildPrayerButtons();')
+          && clientMain2.includes('function renderPrayerPanel(data)'));
+      const hbStart = clientMain2.indexOf('function hideSpeechBubble');
+      const hbEnd = hbStart >= 0 ? clientMain2.indexOf('\n}', hbStart) : -1;
+      const hbSrc = hbStart >= 0 && hbEnd > hbStart ? clientMain2.slice(hbStart, hbEnd) : '';
+      check('Preload client: texture bong bóng cache trong bubbleTexCache (11 kết hợp) + ẩn bong bóng không dispose texture cache',
+        clientMain2.includes('const bubbleTexCache = new Map()')
+          && clientMain2.includes('function warmupPrayerAssets()')
+          && hbSrc.includes('!isCachedBubbleTex(b.sprite.material.map)'),
+        hbSrc ? '' : 'không tìm thấy hideSpeechBubble');
+    }
     // Focus ô chat sau khi gửi (vòng phản hồi 09/12): handler submit là
     // đường chung cho cả Enter lẫn nút Gửi — phải kéo focus về ô nhập
     // ngay trong handler và KHÔNG thay mới node ô nhập (không innerHTML
@@ -1059,6 +1098,102 @@ async function main() {
       !!evConsume && !!freshPanel && !freshPanel.error
         && JSON.stringify(freshPanel.common) === JSON.stringify(PM2.PRAYER_COMMON),
       `ev=${!!evConsume}, denied=${incenseDenied ? incenseDenied.reason : '-'}, fresh.rare=${freshPanel && freshPanel.rare}`);
+    // Preload khấn (Diego 10/12) qua server thật bằng tài khoản test5:
+    // 'incense:preload' nạp trước nội dung bảng ngay khi vào sảnh —
+    // KHÔNG kiểm khoảng cách (đứng ở spawn xa lư vẫn nạp được), kết quả
+    // roll GHIM từ thời điểm preload và panel tại lư trả đúng kết quả
+    // đó; reconnect (phiên mới, cùng tài khoản) preload lại vẫn nguyên
+    // kết quả chờ — không có đường roll lại; giả mạo câu hiếm từ bản
+    // nạp sẵn bị denied 'prayer' và không tiêu thụ kết quả chờ; khấn
+    // xong thì preload trong cooldown bị từ chối, hết cooldown mới
+    // ghim được lượt mới.
+    {
+      const loginP5 = await login('test5', 'test5');
+      const clientP5 = new Client(ENDPOINT);
+      let room5 = await clientP5.joinOrCreate('hall', { token: loginP5.body.token });
+      const pre5 = [];
+      const pan5 = [];
+      const den5 = [];
+      const hook5 = (r) => {
+        r.onMessage('incense:preloadData', (m) => pre5.push(m));
+        r.onMessage('incense:panelData', (m) => pan5.push(m));
+        r.onMessage('incense:denied', (m) => den5.push(m));
+      };
+      hook5(room5);
+      const nextMsg5 = async (arr, send) => {
+        const before = arr.length;
+        send();
+        return waitFor(() => (arr.length > before ? arr[arr.length - 1] : null), 8000, 'tin preload/panel/denied của test5').catch(() => null);
+      };
+      // Đang ở spawn (0,0,8) — cách lư 8.6m, NGOÀI bán kính 5.1m.
+      room5.send('move', { x: 0, y: 0, z: 8, rotY: 0, anim: 'idle', sitId: '' });
+      await sleep(400);
+      const pre1 = await nextMsg5(pre5, () => room5.send('incense:preload', {}));
+      check('Preload: ở spawn xa lư vẫn nạp được bảng (không kiểm khoảng cách), đủ 6 câu thường + ô hiếm hợp lệ',
+        !!pre1 && !pre1.error && JSON.stringify(pre1.common) === JSON.stringify(PM2.PRAYER_COMMON)
+          && (pre1.rare === null || PM2.PRAYER_RARE.includes(pre1.rare)),
+        pre1 ? `rare=${pre1.rare}` : 'không có preloadData');
+      const pre2 = await nextMsg5(pre5, () => room5.send('incense:preload', {}));
+      check('Preload: gọi lần 2 trả NGUYÊN kết quả đã ghim (không roll lại)',
+        !!pre2 && !!pre1 && pre2.rare === pre1.rare, `rare2=${pre2 && pre2.rare}`);
+      const panFar = await nextMsg5(pan5, () => room5.send('incense:panel', {}));
+      check('Preload: xin panel tại chỗ xa lư vẫn bị kiểm khoảng cách như cũ (error far)',
+        !!panFar && panFar.error === 'far', panFar ? `error=${panFar.error}` : 'không có panelData');
+      // Tới gần lư: panel phải trả ĐÚNG nội dung đã preload.
+      room5.send('move', { x: 0, y: 0, z: 13, rotY: 0, anim: 'idle', sitId: '' });
+      await sleep(400);
+      const pan1 = await nextMsg5(pan5, () => room5.send('incense:panel', {}));
+      check('Preload: mở bảng tại lư trả đúng nội dung đã nạp trước (cùng một kết quả roll chờ)',
+        !!pan1 && !!pre1 && pan1.rare === pre1.rare
+          && JSON.stringify(pan1.common) === JSON.stringify(pre1.common),
+        `panel.rare=${pan1 && pan1.rare}, preload.rare=${pre1 && pre1.rare}`);
+      // Giả mạo câu hiếm khác kết quả đã ghim -> denied 'prayer', kết
+      // quả chờ còn nguyên.
+      const forged5 = PM2.PRAYER_RARE.find((t) => t !== (pre1 && pre1.rare));
+      const denForge5 = await nextMsg5(den5, () => room5.send('incense:offer', { anim: 'vai', prayer: { text: forged5, rare: true } }));
+      const panAfterForge = await nextMsg5(pan5, () => room5.send('incense:panel', {}));
+      check('Preload: giả mạo câu hiếm từ bản nạp sẵn -> denied "prayer", kết quả chờ còn nguyên',
+        !!denForge5 && denForge5.reason === 'prayer' && !!panAfterForge && !!pre1 && panAfterForge.rare === pre1.rare,
+        denForge5 ? `reason=${denForge5.reason}` : 'không có denied');
+      // Reconnect: rời phòng, vào lại bằng phiên MỚI (cùng tài khoản
+      // test5) -> preload lại vẫn NGUYÊN kết quả chờ (khóa theo
+      // username phía server sống qua reconnect).
+      await room5.leave();
+      await sleep(500);
+      const loginP5b = await login('test5', 'test5');
+      const clientP5b = new Client(ENDPOINT);
+      room5 = await clientP5b.joinOrCreate('hall', { token: loginP5b.body.token });
+      hook5(room5);
+      const pre3 = await nextMsg5(pre5, () => room5.send('incense:preload', {}));
+      check('Preload: reconnect (phiên mới, cùng tài khoản) -> vẫn nguyên kết quả chờ, KHÔNG roll lại',
+        !!pre3 && !!pre1 && pre3.rare === pre1.rare, `rare3=${pre3 && pre3.rare}`);
+      // Khấn thật (câu thường) từ nội dung đã preload -> event
+      // broadcast mang đúng lời khấn; kết quả chờ bị tiêu thụ.
+      room5.send('move', { x: 0, y: 0, z: 13, rotY: 0, anim: 'idle', sitId: '' });
+      await sleep(400);
+      const evBefore5 = incenseEvents.filter((e) => e.displayName === 'Khách vãng lai 5').length;
+      room5.send('incense:offer', { anim: 'vai', prayer: { text: PM2.PRAYER_COMMON[2], rare: false } });
+      const ev5 = await waitFor(() => {
+        const mine = incenseEvents.filter((e) => e.displayName === 'Khách vãng lai 5');
+        return mine.length > evBefore5 ? mine[mine.length - 1] : null;
+      }, 8000, 'B nhận event khấn của test5').catch(() => null);
+      check('Preload: khấn câu thường từ bản nạp sẵn -> event mang đúng lời khấn',
+        !!ev5 && !!ev5.prayer && ev5.prayer.text === PM2.PRAYER_COMMON[2] && ev5.prayer.rare === false,
+        ev5 ? JSON.stringify(ev5.prayer) : 'không có event');
+      // Ngay sau khi khấn (cooldown test 700ms): preload bị từ chối
+      // cooldown — không ghim roll mới trong lúc chờ.
+      const preCd = await nextMsg5(pre5, () => room5.send('incense:preload', {}));
+      check('Preload: đang cooldown sau khi khấn -> preload trả error cooldown (không ghim roll mới)',
+        !!preCd && preCd.error === 'cooldown' && preCd.remainMs > 0,
+        preCd ? `error=${preCd.error}, remainMs=${preCd.remainMs}` : 'không có preloadData');
+      await sleep(900); // hết cooldown 700ms của test
+      const pre4 = await nextMsg5(pre5, () => room5.send('incense:preload', {}));
+      check('Preload: hết cooldown -> nạp lại được bảng mới (roll cũ đã tiêu thụ, ghim lượt mới)',
+        !!pre4 && !pre4.error && JSON.stringify(pre4.common) === JSON.stringify(PM2.PRAYER_COMMON),
+        pre4 ? `rare=${pre4.rare}` : 'không có preloadData');
+      await room5.leave();
+      await sleep(300);
+    }
     // Teleport kiểu navigator: A "nhảy" tới điểm zone Màn hình lớn bằng
     // move thường -> B thấy A ở đúng điểm đó qua state đồng bộ.
     const screenZone = PM2.NAV_ZONES.find((z) => z.id === 'screen');

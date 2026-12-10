@@ -447,21 +447,31 @@ class HallRoom extends Room {
       const now = Date.now();
       const remain = INCENSE_COOLDOWN_MS - (now - (this.incenseLast.get(username) || 0));
       if (remain > 0) return client.send('incense:panelData', { error: 'cooldown', remainMs: remain });
-      let entry = this.incensePanels.peek(username);
-      if (!entry) {
-        let pnl = 0;
-        try {
-          if (acc && acc.paperId) {
-            const a = await paperLedger.get(acc.paperId);
-            if (a) pnl = paperLedger.pnlOf(a);
-          } else {
-            const a = welfare.get(username);
-            if (a) pnl = welfare.pnlOf(a);
-          }
-        } catch { /* lỗi đọc sổ -> coi PnL 0, bảng vẫn mở bình thường */ }
-        entry = this.incensePanels.obtain(username, () => rollRare(pnl));
-      }
+      const entry = await this.obtainPanelEntry(username, acc);
       client.send('incense:panelData', { common: PRAYER_COMMON, rare: entry.rareText });
+    });
+
+    // 'incense:preload': client gọi NGAY sau khi vào sảnh để nạp trước
+    // nội dung bảng khấn (người chơi còn phải đi bộ tới lư — Diego đề
+    // xuất 10/12 để mở bảng không còn chờ server). KHÁC 'incense:panel'
+    // ở chỗ DUY NHẤT: không kiểm khoảng cách (lúc mới vào sảnh người
+    // chơi ở điểm spawn, xa lư). Phần còn lại dùng CHUNG đường
+    // obtainPanelEntry: kết quả roll chờ được GHIM từ thời điểm preload
+    // này (thay vì từ lần mở bảng đầu) — vẫn một lần roll duy nhất cho
+    // tới khi khấn thật mới tiêu thụ; reconnect xin preload lại chỉ nhận
+    // NGUYÊN kết quả chờ khóa theo username, không có đường roll lại.
+    // Đang cooldown (vd vào lại sảnh ngay sau khi khấn) -> trả lỗi
+    // cooldown để client hẹn nạp lại sau, không ghim roll mới.
+    this.onMessage('incense:preload', async (client) => {
+      const p = this.state.players.get(client.sessionId);
+      const username = this.sessionUser.get(client.sessionId);
+      const acc = this.sessionAcc.get(client.sessionId);
+      if (!p || !username) return;
+      const now = Date.now();
+      const remain = INCENSE_COOLDOWN_MS - (now - (this.incenseLast.get(username) || 0));
+      if (remain > 0) return client.send('incense:preloadData', { error: 'cooldown', remainMs: remain });
+      const entry = await this.obtainPanelEntry(username, acc);
+      client.send('incense:preloadData', { common: PRAYER_COMMON, rare: entry.rareText });
     });
 
     // 'incense:offer': server kiểm khoảng cách + cooldown 15s/người. Hợp
@@ -711,6 +721,30 @@ class HallRoom extends Room {
     const p = client ? this.state.players.get(client.sessionId) : null;
     this.addStatePos(trade, p ? p.name : undefined);
     if (client) this.sendPaperState(client).catch(() => {});
+  }
+
+  // Nội dung bảng khấn cho một người chơi: ô hiếm lấy từ KẾT QUẢ ROLL
+  // ĐANG CHỜ khóa theo username — chưa có chờ thì roll MỘT LẦN theo PnL
+  // hiện tại (sổ DB nếu tài khoản DB, sổ RAM nếu tài khoản cứng) rồi
+  // lưu chờ; đã có chờ thì trả nguyên, không roll lại. Dùng chung cho
+  // 'incense:panel' (mở bảng tại lư) và 'incense:preload' (nạp trước
+  // lúc vào sảnh) — hai đường KHÔNG bao giờ cho hai kết quả khác nhau.
+  async obtainPanelEntry(username, acc) {
+    let entry = this.incensePanels.peek(username);
+    if (!entry) {
+      let pnl = 0;
+      try {
+        if (acc && acc.paperId) {
+          const a = await paperLedger.get(acc.paperId);
+          if (a) pnl = paperLedger.pnlOf(a);
+        } else {
+          const a = welfare.get(username);
+          if (a) pnl = welfare.pnlOf(a);
+        }
+      } catch { /* lỗi đọc sổ -> coi PnL 0, bảng vẫn mở bình thường */ }
+      entry = this.incensePanels.obtain(username, () => rollRare(pnl));
+    }
+    return entry;
   }
 
   // Định danh sổ paper của 1 phiên (DB -> accountId, admin -> id dòng
