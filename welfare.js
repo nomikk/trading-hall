@@ -30,6 +30,27 @@ function dayKeyVN(date = new Date()) {
   }).format(date);
 }
 
+// Thời gian còn lại tới 00:00 VN tiếp theo — dùng CHUNG ranh giới ngày
+// với dayKeyVN (VN = UTC+7 cố định, không có giờ DST nên cộng 7 giờ rồi
+// lấy phần dư trong ngày là đúng mốc nửa đêm VN). Trả { hours, minutes },
+// tổng số phút làm tròn LÊN (còn 30 giây vẫn tính là 1 phút, không bao
+// giờ trả 0 phút khi chưa qua mốc).
+function timeUntilNextDayVN(nowMs = Date.now()) {
+  const VN_OFFSET_MS = 7 * 3600 * 1000;
+  const DAY_MS = 24 * 3600 * 1000;
+  const intoDay = (((nowMs + VN_OFFSET_MS) % DAY_MS) + DAY_MS) % DAY_MS;
+  const totalMinutes = Math.max(1, Math.ceil((DAY_MS - intoDay) / 60000));
+  return { hours: Math.floor(totalMinutes / 60), minutes: totalMinutes % 60 };
+}
+
+// Dạng ngắn gọn để in ra: '5 giờ 20 phút' / '14 giờ' / '25 phút'
+// (dưới 1 giờ chỉ hiện phút).
+function fmtTimeUntilNextDayVN(nowMs = Date.now()) {
+  const { hours, minutes } = timeUntilNextDayVN(nowMs);
+  if (hours > 0) return minutes > 0 ? `${hours} giờ ${minutes} phút` : `${hours} giờ`;
+  return `${minutes} phút`;
+}
+
 function fmtMoney(v) {
   return (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
@@ -135,7 +156,7 @@ function createLedger() {
 const ledger = createLedger();
 
 module.exports = {
-  createLedger, dayKeyVN, logText,
+  createLedger, dayKeyVN, timeUntilNextDayVN, fmtTimeUntilNextDayVN, logText,
   START_BALANCE, RESCUE_BELOW, RESCUE_AMOUNT, LOG_CAP,
   ensure: ledger.ensure, get: ledger.get, pnlOf: ledger.pnlOf,
   checkRescue: ledger.checkRescue, applyTrade: ledger.applyTrade,

@@ -30,7 +30,8 @@
 //  - Luật 1 lần/ngày (ngày VN, mỗi tính năng sổ RIÊNG): khấn tra
 //    incense_logs (dùng CHUNG bảng với sảnh để streak thống nhất),
 //    rút quẻ tra fortune_logs. Đã dùng lượt hôm nay -> trả lời 1 dòng
-//    ngắn, KHÔNG in lại nội dung. Chưa dùng -> roll NGAY lúc đó theo
+//    ngắn kèm thời gian còn lại tới 00:00 VN tiếp theo, KHÔNG in lại
+//    nội dung. Chưa dùng -> roll NGAY lúc đó theo
 //    TỈ LỆ CỐ ĐỊNH 10% hiếm / 90% thường (không dùng đường cong PnL
 //    — đường cong chỉ còn trong SẢNH 3D), KHÔNG dùng cơ chế
 //    pending-roll của sảnh — vì chỉ có 1 lượt/ngày nên không thể câu
@@ -49,11 +50,18 @@ const { hashPassword } = require('./accounts');
 const nameFilter = require('./nameFilter');
 const { PRAYER_COMMON, PRAYER_RARE } = require('./prayerMath');
 const { drawFortune, FORTUNE_RARE_RATE } = require('./fortuneMath');
-const { dayKeyVN } = require('./welfare');
+const { dayKeyVN, fmtTimeUntilNextDayVN } = require('./welfare');
 const { escHtml } = require('./telegramBot');
 
-const ALREADY_TEXT = 'Hôm nay bạn đã thắp hương rồi — mai quay lại nhé.';
-const ALREADY_FORTUNE_TEXT = 'Hôm nay bạn đã rút quẻ rồi — mai quay lại nhé.';
+// Đã dùng lượt hôm nay -> trả 1 dòng ngắn, kèm thời gian còn lại tới
+// 00:00 VN tiếp theo (lúc được dùng lại). Vẫn là reply vào tin kích
+// hoạt như trước, không in lại nội dung, không trừ thêm lượt.
+function alreadyThaphuongText(nowMs) {
+  return `Hôm nay bạn đã thắp hương rồi — còn ${fmtTimeUntilNextDayVN(nowMs)} nữa mới khấn lại được nhé.`;
+}
+function alreadyXinqueText(nowMs) {
+  return `Hôm nay bạn đã rút quẻ rồi — còn ${fmtTimeUntilNextDayVN(nowMs)} nữa mới rút lại được nhé.`;
+}
 // Chat DUY NHẤT được thực thi lệnh game (Diego chốt 14/12/2026).
 const GAME_CHAT_ID = -1002199771359;
 // Dòng hướng về nhóm khi lệnh tới từ chat khác (không kèm link, không kèm id).
@@ -241,7 +249,7 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     const already = logs.some((l) =>
       Number(l.account_id) === account.id && dayKeyVN(new Date(l.ts)) === todayKey);
     if (already) {
-      await sendMessage(chat.id, ALREADY_TEXT, { replyTo: messageId });
+      await sendMessage(chat.id, alreadyThaphuongText(nowMs), { replyTo: messageId });
       return { handled: true, already: true, rare: false, accountId: account.id };
     }
     const { prayer, rare } = rollBotPrayer(rand);
@@ -266,7 +274,7 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     const already = logs.some((l) =>
       Number(l.account_id) === account.id && dayKeyVN(new Date(l.ts)) === todayKey);
     if (already) {
-      await sendMessage(chat.id, ALREADY_FORTUNE_TEXT, { replyTo: messageId });
+      await sendMessage(chat.id, alreadyXinqueText(nowMs), { replyTo: messageId });
       return { handled: true, already: true, tier: null, accountId: account.id };
     }
     const fortune = drawFortune(rand);
@@ -342,5 +350,5 @@ module.exports = {
   createGameBot, gameBotEnabled, isThaphuongTrigger, isXinqueTrigger,
   isBotCommandTrigger, rollBotPrayer,
   BOT_RARE_RATE, BOT_COMMANDS, GAME_CHAT_ID, REDIRECT_TEXT,
-  ALREADY_TEXT, ALREADY_FORTUNE_TEXT, cleanGameDisplayName,
+  alreadyThaphuongText, alreadyXinqueText, cleanGameDisplayName,
 };
