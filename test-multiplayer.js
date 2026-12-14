@@ -2726,6 +2726,102 @@ async function main() {
         && cmdCall.body.scope && cmdCall.body.scope.type === 'chat'
         && cmdCall.body.scope.chat_id === -1002199771359,
         cmdCall ? JSON.stringify(cmdCall.body) : 'không thấy setMyCommands');
+      // --- setWebhook dính 429 lúc boot (như log Render 23:59:27 ngày
+      // 14/12/2026: "Too Many Requests: retry after 1"): thử lại tôn
+      // trọng retry after, tối đa 5 lần; setMyCommands chạy độc lập dù
+      // setWebhook thất bại hẳn. sleepFn ghi lại thời gian chờ thay vì
+      // chờ thật nên test chạy nhanh. ---
+      const countCalls = (calls, method) => calls.filter((c) => c.method === method).length;
+      const mkRetryBot = async (script) => {
+        const calls = [];
+        const sleeps = [];
+        const mock = http.createServer((rq, rs) => {
+          let buf = '';
+          rq.on('data', (c) => { buf += c; });
+          rq.on('end', () => {
+            let body = {};
+            try { body = JSON.parse(buf || '{}'); } catch { /* bỏ qua */ }
+            const m = /\/bot[^/]+\/(\w+)/.exec(rq.url || '');
+            const method = m ? m[1] : '?';
+            calls.push({ method, body });
+            if (method === 'setWebhook') {
+              const next = script.length ? script.shift() : { ok: true };
+              if (!next.ok && !next.error) {
+                const payload = { ok: false, error_code: 429, description: next.description || 'Too Many Requests' };
+                if (typeof next.retryAfterSec === 'number') payload.parameters = { retry_after: next.retryAfterSec };
+                rs.writeHead(429, { 'Content-Type': 'application/json' });
+                rs.end(JSON.stringify(payload));
+                return;
+              }
+              if (next.error) {
+                rs.writeHead(next.status || 400, { 'Content-Type': 'application/json' });
+                rs.end(JSON.stringify({ ok: false, error_code: next.status || 400, description: next.error }));
+                return;
+              }
+            }
+            rs.writeHead(200, { 'Content-Type': 'application/json' });
+            rs.end(JSON.stringify({ ok: true, result: { username: 'ThanTai_ToDai_bot' } }));
+          });
+        });
+        await new Promise((r) => mock.listen(0, r));
+        const rdb = mkDbG({ forceMemory: true });
+        await rdb.init();
+        const bot = mkBotG({
+          db: rdb, dbAccounts: mkAccG(rdb), paperLedger: mkPlG(rdb), token: 'GAMETOKEN',
+          apiBase: `http://localhost:${mock.address().port}`, publicBaseUrl: 'http://localhost',
+          botUsername: 'ThanTai_ToDai_bot', nowFn: () => gnow,
+          sleepFn: (ms) => { sleeps.push(ms); return Promise.resolve(); },
+        });
+        return { bot, calls, sleeps, close: () => mock.close() };
+      };
+      {
+        const t1 = await mkRetryBot([
+          { ok: false, description: 'Too Many Requests: retry after 1' },
+          { ok: false, description: 'Too Many Requests', retryAfterSec: 3 },
+        ]);
+        let threw1 = null;
+        try { await t1.bot.start(); } catch (e) { threw1 = e; }
+        const cmd1 = t1.calls.find((c) => c.method === 'setMyCommands');
+        check('GameBot setWebhook 429: thử lại rồi đăng ký được, chờ đúng retry after (1s + 3s qua parameters), menu đủ 2 lệnh',
+          threw1 === null && countCalls(t1.calls, 'setWebhook') === 3
+          && JSON.stringify(t1.sleeps) === JSON.stringify([1000, 3000])
+          && !!cmd1 && JSON.stringify(cmd1.body.commands) === JSON.stringify(CMDS_G)
+          && cmd1.body.scope.chat_id === -1002199771359,
+          `webhook=${countCalls(t1.calls, 'setWebhook')} sleeps=${JSON.stringify(t1.sleeps)} threw=${threw1 && threw1.message}`);
+        t1.close();
+      }
+      {
+        const t2 = await mkRetryBot(Array.from({ length: 9 }, () => ({ ok: false, description: 'Too Many Requests: retry after 1' })));
+        let threw2 = null;
+        try { await t2.bot.start(); } catch (e) { threw2 = e; }
+        check('GameBot setWebhook 429 mãi: start() KHÔNG throw, chỉ thử đúng 5 lần (chờ 4 lần), setMyCommands vẫn chạy',
+          threw2 === null && countCalls(t2.calls, 'setWebhook') === 5
+          && JSON.stringify(t2.sleeps) === JSON.stringify([1000, 1000, 1000, 1000])
+          && countCalls(t2.calls, 'setMyCommands') === 1,
+          `webhook=${countCalls(t2.calls, 'setWebhook')} sleeps=${JSON.stringify(t2.sleeps)} threw=${threw2 && threw2.message}`);
+        t2.close();
+      }
+      {
+        const t3 = await mkRetryBot([{ error: 'Unauthorized', status: 401 }]);
+        let threw3 = null;
+        try { await t3.bot.start(); } catch (e) { threw3 = e; }
+        check('GameBot setWebhook lỗi không phải 429: không thử lại, start() KHÔNG throw, setMyCommands vẫn chạy',
+          threw3 === null && countCalls(t3.calls, 'setWebhook') === 1
+          && t3.sleeps.length === 0 && countCalls(t3.calls, 'setMyCommands') === 1,
+          `webhook=${countCalls(t3.calls, 'setWebhook')} sleeps=${JSON.stringify(t3.sleeps)} threw=${threw3 && threw3.message}`);
+        t3.close();
+      }
+      {
+        const t4 = await mkRetryBot([{ ok: false, description: 'Too Many Requests' }]);
+        let threw4 = null;
+        try { await t4.bot.start(); } catch (e) { threw4 = e; }
+        check('GameBot setWebhook 429 không rõ retry after: chờ mặc định 2 giây rồi đăng ký được',
+          threw4 === null && countCalls(t4.calls, 'setWebhook') === 2
+          && JSON.stringify(t4.sleeps) === JSON.stringify([2000])
+          && countCalls(t4.calls, 'setMyCommands') === 1,
+          `webhook=${countCalls(t4.calls, 'setWebhook')} sleeps=${JSON.stringify(t4.sleeps)} threw=${threw4 && threw4.message}`);
+        t4.close();
+      }
       gmock.close();
       // --- Production: server thật spawn với TELEGRAM_GAME_BOT_TOKEN ---
       const PORTG = 2591, TGPORTG = 2592;

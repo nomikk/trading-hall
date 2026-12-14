@@ -126,11 +126,12 @@ function cleanGameDisplayName(raw) {
   return name;
 }
 
-function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBaseUrl, botUsername, nowFn, rng }) {
+function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBaseUrl, botUsername, nowFn, rng, sleepFn }) {
   const api = (apiBase || 'https://api.telegram.org').replace(/\/+$/, '');
   const base = (publicBaseUrl || 'https://trading-hall.onrender.com').replace(/\/+$/, '');
   const now = typeof nowFn === 'function' ? nowFn : () => Date.now();
   const rand = typeof rng === 'function' ? rng : Math.random;
+  const sleep = typeof sleepFn === 'function' ? sleepFn : (ms) => new Promise((r) => setTimeout(r, ms));
   let secret = null;
   let username = botUsername || null;
 
@@ -142,7 +143,11 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.ok === false) {
-      throw new Error(`Telegram ${method} lỗi: ${data.description || res.status}`);
+      const err = new Error(`Telegram ${method} lỗi: ${data.description || res.status}`);
+      if (data && data.parameters && typeof data.parameters.retry_after === 'number') {
+        err.retryAfterSec = data.parameters.retry_after;
+      }
+      throw err;
     }
     return data.result;
   }
@@ -165,8 +170,55 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
   }
 
   // Boot: lấy tên bot (để khớp dạng mention) + đăng ký webhook riêng
-  // + đăng ký menu lệnh gõ "/". setMyCommands lỗi thì chỉ log (bot vẫn
-  // nhận lệnh gõ tay), không chặn boot.
+  // + đăng ký menu lệnh gõ "/". setWebhook dính 429 (Telegram giới hạn
+  // gọi API lúc deploy) thì thử lại tối đa 5 lần, tôn trọng số giây
+  // "retry after" Telegram trả về; hết 5 lần vẫn lỗi thì log rồi đi
+  // tiếp, KHÔNG throw — setMyCommands phía sau luôn chạy độc lập.
+  const WEBHOOK_MAX_ATTEMPTS = 5;
+
+  // Trả số ms nên chờ trước lần thử lại khi dính 429, null nếu lỗi
+  // không phải 429. Ưu tiên parameters.retry_after Telegram trả trong
+  // body, sau đó parse "retry after N" trong message lỗi, cuối cùng
+  // mặc định 2 giây khi biết là 429 mà không rõ số giây.
+  function parseRetryAfterMs(err) {
+    if (!err) return null;
+    if (typeof err.retryAfterSec === 'number' && err.retryAfterSec >= 0) {
+      return err.retryAfterSec * 1000;
+    }
+    const m = /retry after (\d+)/i.exec(err.message || '');
+    if (m) return Number(m[1]) * 1000;
+    if (/429|too many requests/i.test(err.message || '')) return 2000;
+    return null;
+  }
+
+  async function setWebhookWithRetry(secretToken) {
+    const payload = {
+      url: `${base}/telegram/game/webhook`,
+      secret_token: secretToken,
+      allowed_updates: ['message'],
+    };
+    for (let attempt = 1; attempt <= WEBHOOK_MAX_ATTEMPTS; attempt++) {
+      try {
+        await tgCall('setWebhook', payload);
+        console.log('[telegram-game] bot game đã đăng ký webhook về', `${base}/telegram/game/webhook`);
+        return true;
+      } catch (e) {
+        const waitMs = parseRetryAfterMs(e);
+        if (waitMs === null) {
+          console.error('[telegram-game] setWebhook lỗi (không phải 429, không thử lại):', e.message);
+          return false;
+        }
+        if (attempt >= WEBHOOK_MAX_ATTEMPTS) {
+          console.error(`[telegram-game] setWebhook lỗi: dính 429 cả ${WEBHOOK_MAX_ATTEMPTS} lần thử, bỏ qua — menu lệnh vẫn đăng ký tiếp:`, e.message);
+          return false;
+        }
+        console.error(`[telegram-game] setWebhook dính 429 (lần ${attempt}/${WEBHOOK_MAX_ATTEMPTS}), thử lại sau ${waitMs}ms:`, e.message);
+        await sleep(waitMs);
+      }
+    }
+    return false;
+  }
+
   async function start() {
     try {
       const me = await tgCall('getMe');
@@ -174,13 +226,12 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     } catch (e) {
       console.error('[telegram-game] getMe lỗi (mention vẫn tắt):', e.message);
     }
-    const s = await getOrCreateSecret();
-    await tgCall('setWebhook', {
-      url: `${base}/telegram/game/webhook`,
-      secret_token: s,
-      allowed_updates: ['message'],
-    });
-    console.log('[telegram-game] bot game đã đăng ký webhook về', `${base}/telegram/game/webhook`);
+    try {
+      const s = await getOrCreateSecret();
+      await setWebhookWithRetry(s);
+    } catch (e) {
+      console.error('[telegram-game] setWebhook lỗi (không chặn boot, menu lệnh vẫn đăng ký tiếp):', e.message);
+    }
     try {
       await tgCall('setMyCommands', {
         commands: BOT_COMMANDS,
