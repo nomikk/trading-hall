@@ -2376,7 +2376,7 @@ async function main() {
       const { createDb: mkDbG } = require('../server/db');
       const { createDbAccounts: mkAccG } = require('../server/dbAccounts');
       const { createPaperLedger: mkPlG } = require('../server/paperLedger');
-      const { createGameBot: mkBotG, isThaphuongTrigger: isTrigG, isXinqueTrigger: isXinG, isStartTrigger: isStartG, isHelpTrigger: isHelpG, BOT_COMMANDS: CMDS_G, GAME_CHAT_ID: GAME_CHAT_G, REDIRECT_TEXT: REDIRECT_G, rollBotPrayer: rollBotPrayerG, ALREADY_TEXT: ALREADY_G, ALREADY_FORTUNE_TEXT: ALREADY_FG } = require('../server/gameBot');
+      const { createGameBot: mkBotG, isThaphuongTrigger: isTrigG, isXinqueTrigger: isXinG, BOT_COMMANDS: CMDS_G, GAME_CHAT_ID: GAME_CHAT_G, REDIRECT_TEXT: REDIRECT_G, rollBotPrayer: rollBotPrayerG, ALREADY_TEXT: ALREADY_G, ALREADY_FORTUNE_TEXT: ALREADY_FG } = require('../server/gameBot');
       const PMG = require('../server/prayerMath');
       const FMG = require('../server/fortuneMath');
       // --- Nhận diện trigger (thuần) ---
@@ -2592,27 +2592,31 @@ async function main() {
         glastText().includes('quẻ của con hôm nay: "') && !glastText().includes('<b>')
         && !glastText().includes('<blockquote>')
         && FMG.FORTUNE_REST.some((q) => glastText().includes(q.name)), glastText().slice(0, 100));
-      // --- /start + /help: trigger + trả lời hướng dẫn ---
-      check('GameBot start trigger: /start, /start@bot, @bot start, DM bare "start" -> khớp',
-        isStartG('/start', 'group', 'ThanTai_ToDai_bot')
-        && isStartG('/start@ThanTai_ToDai_bot', 'supergroup', 'ThanTai_ToDai_bot')
-        && isStartG('@ThanTai_ToDai_bot start', 'supergroup', 'ThanTai_ToDai_bot')
-        && isStartG('start', 'private', 'ThanTai_ToDai_bot')
-        && !isStartG('/thaphuong', 'group', 'ThanTai_ToDai_bot')
-        && !isStartG('start', 'supergroup', 'ThanTai_ToDai_bot'));
-      check('GameBot help trigger: /help, @bot help, DM bare "help" -> khớp',
-        isHelpG('/help', 'group', 'ThanTai_ToDai_bot')
-        && isHelpG('@ThanTai_ToDai_bot help', 'supergroup', 'ThanTai_ToDai_bot')
-        && isHelpG('help', 'private', 'ThanTai_ToDai_bot')
-        && !isHelpG('/start', 'group', 'ThanTai_ToDai_bot'));
-      await gsay('/start', guser(777501, 'Mới', 'moi'), ggroup);
-      check('GameBot /start: chào mừng + nhắc /thaphuong, /xinque',
-        glastText().includes('tg://user?id=777501') && glastText().includes('/thaphuong')
-        && glastText().includes('/xinque'), glastText().slice(0, 100));
-      await gsay('/help', guser(777501, 'Mới', 'moi'), ggroup);
-      check('GameBot /help: liệt kê đủ 4 lệnh',
-        ['/thaphuong', '/xinque', '/start', '/help'].every((c) => glastText().includes(c)),
-        glastText().slice(0, 120));
+      // --- /start + /help đã BỎ HẲN (Diego chốt 14/12/2026): bot không
+      // trả lời gì, không tạo tài khoản, không ghi log — cả trong nhóm
+      // lẫn ngoài nhóm (kể cả DM và group khác) ---
+      const sendsBeforeSH = gsends().length;
+      const accsBeforeSH = (await gdb.listAccounts()).length;
+      const logsBeforeSH = await glogs();
+      const rStart = await gsay('/start', guser(777501, 'Mới', 'moi'), ggroup);
+      const rHelp = await gsay('/help', guser(777501, 'Mới', 'moi'), ggroup);
+      const rStartMention = await gsay('@ThanTai_ToDai_bot start', guser(777501, 'Mới', 'moi'), ggroup);
+      const rHelpMention = await gsay('@ThanTai_ToDai_bot help', guser(777501, 'Mới', 'moi'), ggroup);
+      check('GameBot /start + /help đã bỏ: trong nhóm -> không trả lời gì',
+        rStart.handled === false && rHelp.handled === false
+        && rStartMention.handled === false && rHelpMention.handled === false
+        && gsends().length === sendsBeforeSH, `sends thêm=${gsends().length - sendsBeforeSH}`);
+      check('GameBot /start + /help đã bỏ: trong nhóm -> KHÔNG tạo tài khoản, KHÔNG ghi log',
+        (await gdb.listAccounts()).length === accsBeforeSH
+        && (await glogs()) === logsBeforeSH);
+      const rStartDM = await gsay('/start', guser(777502, 'DmS', 'dms'), gdm(777502));
+      const rHelpOut = await gsay('/help', guser(777503, 'Ngoai', 'ngoai'), { id: -1005652834444, type: 'supergroup' });
+      check('GameBot /start + /help đã bỏ: DM và group khác -> cũng không trả lời gì',
+        rStartDM.handled === false && rHelpOut.handled === false
+        && gsends().length === sendsBeforeSH);
+      check('GameBot /start + /help đã bỏ: ngoài nhóm -> KHÔNG tạo tài khoản, KHÔNG ghi log',
+        (await gdb.listAccounts()).length === accsBeforeSH
+        && (await glogs()) === logsBeforeSH);
       // --- Phạm vi chat duy nhất: ngoài -1002199771359 thì chỉ trả 1
       // dòng hướng về nhóm, KHÔNG tạo tài khoản, KHÔNG ghi log ---
       check('GameBot scope: GAME_CHAT_ID đúng -1002199771359',
@@ -2677,10 +2681,10 @@ async function main() {
         resOk.statusCode === 200 && resOk.body && resOk.body.ok === true
         && gsends().length === sendsBeforeWh + 1 && glastText().includes('đã khấn'));
       // setMyCommands lúc boot: gọi start() qua mock API, kiểm tra
-      // payload — đúng 4 lệnh + đúng mô tả + scope chat -1002199771359.
+      // payload — đúng 2 lệnh + đúng mô tả + scope chat -1002199771359.
       await gbot.start();
       const cmdCall = gcalls.find((c) => c.method === 'setMyCommands');
-      check('GameBot setMyCommands: boot đăng ký đúng 4 lệnh, đúng mô tả, scope chat -1002199771359',
+      check('GameBot setMyCommands: boot đăng ký đúng 2 lệnh, đúng mô tả, scope chat -1002199771359',
         !!cmdCall && JSON.stringify(cmdCall.body.commands) === JSON.stringify(CMDS_G)
         && cmdCall.body.scope && cmdCall.body.scope.type === 'chat'
         && cmdCall.body.scope.chat_id === -1002199771359,
@@ -2730,7 +2734,7 @@ async function main() {
           !!whG && !!whG.body.secret_token && String(whG.body.url || '').includes('/telegram/game/webhook'),
           whG ? String(whG.body.url) : 'không thấy setWebhook');
         const cmdG = tgCallsG.find((c) => c.method === 'setMyCommands');
-        check('GameBot production: boot gọi setMyCommands đúng 4 lệnh + scope chat -1002199771359',
+        check('GameBot production: boot gọi setMyCommands đúng 2 lệnh + scope chat -1002199771359',
           !!cmdG && JSON.stringify(cmdG.body.commands) === JSON.stringify(CMDS_G)
           && cmdG.body.scope && cmdG.body.scope.type === 'chat'
           && cmdG.body.scope.chat_id === -1002199771359,

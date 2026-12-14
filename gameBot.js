@@ -15,11 +15,13 @@
 //    "test bot" -1005652834444) -> chỉ trả 1 dòng hướng về nhóm,
 //    KHÔNG tạo tài khoản, KHÔNG ghi log. Menu "/" cũng chỉ đăng ký
 //    theo scope chat đó (setMyCommands scope chat).
-//  - Kích hoạt: (a) lệnh /thaphuong | /xinque | /start | /help (kèm
-//    @tênbot) trong nhóm hoặc DM; (b) tin nhắn bắt đầu bằng @tênbot
-//    rồi tới chữ "thaphuong" | "xinque"; (c) trong DM, tin chỉ có chữ
+//  - Kích hoạt: (a) lệnh /thaphuong | /xinque (kèm @tênbot) trong
+//    nhóm hoặc DM; (b) tin nhắn bắt đầu bằng @tênbot rồi tới chữ
+//    "thaphuong" | "xinque"; (c) trong DM, tin chỉ có chữ
 //    "thaphuong" | "xinque". Không phân biệt hoa/thường. Tin từ tài
 //    khoản bot khác và tin không khớp mẫu bị bỏ qua im lặng.
+//    /start và /help KHÔNG còn là lệnh — bị bỏ qua im lặng như tin
+//    thường (Diego chốt 14/12/2026).
 //  - Tự tạo tài khoản THẦM LẶNG (thay đăng ký cũ): gặp tg_id chưa có
 //    thì tạo ngay — login 'tg<id>', tên hiển thị lấy từ tên Telegram
 //    qua bộ lọc tên nhẹ (bị chặn thì rơi về 'khach<id>' như luồng bot
@@ -70,12 +72,11 @@ function rollBotPrayer(rng) {
 
 // Menu lệnh gõ "/" của bot (Diego chốt 14/12/2026): đăng ký qua
 // setMyCommands cùng lúc với setWebhook lúc boot. Mô tả tiếng Việt,
-// ngắn gọn. /start + /help chỉ trả lời hướng dẫn, không tính lượt ngày.
+// ngắn gọn. Chỉ còn /thaphuong + /xinque — /start và /help đã bỏ
+// hẳn (Diego chốt 14/12/2026), bot không trả lời hai lệnh này nữa.
 const BOT_COMMANDS = [
   { command: 'thaphuong', description: 'Dâng hương nhận lời khấn (1 lần/ngày)' },
   { command: 'xinque', description: 'Rút một quẻ Kinh Dịch (1 lần/ngày)' },
-  { command: 'start', description: 'Bắt đầu với Thần Tài Tổ Đại' },
-  { command: 'help', description: 'Xem các lệnh của bot' },
 ];
 
 // Nhận diện lệnh bot game (/thaphuong | /xinque) — hàm thuần để test
@@ -104,12 +105,6 @@ function isThaphuongTrigger(text, chatType, botUsername) {
 }
 function isXinqueTrigger(text, chatType, botUsername) {
   return isBotCommandTrigger(text, chatType, botUsername, 'xinque');
-}
-function isStartTrigger(text, chatType, botUsername) {
-  return isBotCommandTrigger(text, chatType, botUsername, 'start');
-}
-function isHelpTrigger(text, chatType, botUsername) {
-  return isBotCommandTrigger(text, chatType, botUsername, 'help');
 }
 
 // Tên hiển thị lấy từ Telegram: cho phép tên 2 ký tự (tên Việt 2 chữ
@@ -183,7 +178,7 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
         commands: BOT_COMMANDS,
         scope: { type: 'chat', chat_id: GAME_CHAT_ID },
       });
-      console.log('[telegram-game] đã đăng ký menu lệnh (scope chat -1002199771359): /thaphuong, /xinque, /start, /help');
+      console.log('[telegram-game] đã đăng ký menu lệnh (scope chat -1002199771359): /thaphuong, /xinque');
     } catch (e) {
       console.error('[telegram-game] setMyCommands lỗi (bot vẫn nhận lệnh gõ tay):', e.message);
     }
@@ -287,27 +282,6 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     return { handled: true, already: false, tier: fortune.tier, fortune, accountId: account.id };
   }
 
-  // ---- /start + /help: chỉ hướng dẫn, không tính lượt ngày ----
-  function mentionHtml(from, account) {
-    const displayName = (account && account.display_name) || from.first_name || 'bạn';
-    return `<a href="tg://user?id=${from.id}">${escHtml(displayName)}</a>`;
-  }
-
-  async function handleStart(from, chat, messageId) {
-    const { account } = await ensureAccount(from);
-    const text = `${mentionHtml(from, account)} Chào mừng đến với Thần Tài Tổ Đại!\nMỗi ngày khấn 1 lần /thaphuong và rút 1 quẻ /xinque.\nGõ /help để xem các lệnh của bot.`;
-    await sendMessage(chat.id, text, { html: true, replyTo: messageId });
-    return { handled: true };
-  }
-
-  async function handleHelp(from, chat, messageId) {
-    const { account } = await ensureAccount(from);
-    const lines = BOT_COMMANDS.map((c) => `/${c.command} — ${c.description}`).join('\n');
-    const text = `${mentionHtml(from, account)} Các lệnh của bot:\n${lines}`;
-    await sendMessage(chat.id, text, { html: true, replyTo: messageId });
-    return { handled: true };
-  }
-
   async function handleMessage(msg) {
     const from = msg && msg.from;
     const chat = msg && msg.chat;
@@ -315,9 +289,7 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     const text = typeof msg.text === 'string' ? msg.text : '';
     const chatType = chat && chat.type;
     const isGameCmd = isThaphuongTrigger(text, chatType, username)
-      || isXinqueTrigger(text, chatType, username)
-      || isStartTrigger(text, chatType, username)
-      || isHelpTrigger(text, chatType, username);
+      || isXinqueTrigger(text, chatType, username);
     if (!isGameCmd) return { handled: false };
     if (!chat || typeof chat.id !== 'number') return { handled: false };
     // Phạm vi chat duy nhất: ngoài GAME_CHAT_ID thì KHÔNG thực thi,
@@ -331,12 +303,6 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     }
     if (isXinqueTrigger(text, chatType, username)) {
       return handleXinque(from, chat, msg.message_id);
-    }
-    if (isStartTrigger(text, chatType, username)) {
-      return handleStart(from, chat, msg.message_id);
-    }
-    if (isHelpTrigger(text, chatType, username)) {
-      return handleHelp(from, chat, msg.message_id);
     }
     return { handled: false };
   }
@@ -374,7 +340,7 @@ function gameBotEnabled() {
 
 module.exports = {
   createGameBot, gameBotEnabled, isThaphuongTrigger, isXinqueTrigger,
-  isBotCommandTrigger, isStartTrigger, isHelpTrigger, rollBotPrayer,
+  isBotCommandTrigger, rollBotPrayer,
   BOT_RARE_RATE, BOT_COMMANDS, GAME_CHAT_ID, REDIRECT_TEXT,
   ALREADY_TEXT, ALREADY_FORTUNE_TEXT, cleanGameDisplayName,
 };
