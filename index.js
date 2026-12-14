@@ -10,6 +10,7 @@ const { db, initDb } = require('./db');
 const dbAccounts = require('./dbAccounts');
 const paperLedger = require('./paperLedger');
 const telegramBot = require('./telegramBot');
+const gameBot = require('./gameBot');
 const feedback = require('./feedback');
 const npcBridge = require('./npcBridge');
 const npcMay = require('./npcMay');
@@ -25,6 +26,37 @@ app.use(express.json({ limit: '16kb' })); // 16kb đủ cho góp ý 1000 ký t�
 const STATIC_ROOT = require('fs').existsSync(path.join(__dirname, '..', 'client', 'index.html'))
   ? path.join(__dirname, '..', 'client')
   : __dirname;
+// SẢNH 3D ĐÃ ĐÓNG (Diego chốt 14/12/2026): MẶC ĐỊNH, mọi đường vào
+// client cũ (/, /index.html, file js/css/ảnh) đều trả trang thông báo
+// chuyển sang bot Telegram @ThanTai_ToDai_bot — code sảnh vẫn nằm
+// trong repo, chỉ tắt đường vào của người chơi. Mở lại sảnh (nếu Diego
+// đổi ý) bằng HALL_OPEN=1 — test dùng cờ này để giữ các test phòng cũ.
+// API/webhook/health không bị chặn (đường không có đuôi file thì next).
+const HALL_OPEN = process.env.HALL_OPEN === '1';
+const HALL_CLOSED_HTML = `<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sảnh 3D đã chuyển sang Telegram</title>
+<style>body{font-family:system-ui,-apple-system,sans-serif;background:#17130c;color:#f5ead2;margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center;text-align:center;padding:24px}main{max-width:420px}h1{font-size:22px;margin:0 0 12px}p{line-height:1.6;margin:0 0 8px}a{display:inline-block;margin-top:16px;padding:12px 22px;background:#2a9d8f;color:#fff;border-radius:10px;text-decoration:none;font-weight:700}</style>
+</head>
+<body><main>
+<h1>Sảnh 3D đã chuyển nhà</h1>
+<p>Sảnh 3D đã đóng. Thắp hương, xin quẻ và chơi tiếp trên bot Telegram <b>Thần Tài Tổ Đại</b>.</p>
+<a href="https://t.me/ThanTai_ToDai_bot">Mở bot @ThanTai_ToDai_bot</a>
+</main></body></html>`;
+if (!HALL_OPEN) {
+  app.use((req, res, next) => {
+    if (req.method !== 'GET') return next();
+    const p = req.path;
+    if (p === '/' || p === '/index.html' || /\.(html|js|css|png|jpg|jpeg|gif|svg|ico|woff2?|ttf|map)$/i.test(p)) {
+      res.setHeader('Cache-Control', 'no-cache');
+      return res.type('html').send(HALL_CLOSED_HTML);
+    }
+    next();
+  });
+}
 app.use(express.static(STATIC_ROOT, {
   setHeaders: (res, filePath) => {
     if (/\.(html|js|css)$/i.test(filePath)) res.setHeader('Cache-Control', 'no-cache');
@@ -290,6 +322,22 @@ if (telegramBot.botEnabled()) {
   console.log('[telegram] bot chưa kích hoạt (thiếu TELEGRAM_BOT_TOKEN hoặc DATABASE_URL)');
 }
 
+// Bot game Telegram MỚI (thắp hương — Diego chốt 14/12/2026): webhook
+// RIÊNG, token riêng TELEGRAM_GAME_BOT_TOKEN; không đụng bot đăng ký
+// (@Dangki_tradinghall_bot) hay bot cảnh báo/long-poll @Muse_xau_btc_bot.
+let gameBotInst = null;
+if (gameBot.gameBotEnabled()) {
+  gameBotInst = gameBot.createGameBot({
+    db, dbAccounts, paperLedger,
+    token: process.env.TELEGRAM_GAME_BOT_TOKEN,
+    apiBase: process.env.TELEGRAM_GAME_API_BASE,
+    publicBaseUrl: process.env.PUBLIC_BASE_URL,
+  });
+  app.post('/telegram/game/webhook', (req, res) => gameBotInst.webhookHandler(req, res));
+} else {
+  console.log('[telegram-game] bot game chưa kích hoạt (thiếu TELEGRAM_GAME_BOT_TOKEN)');
+}
+
 const httpServer = http.createServer(app);
 const gameServer = new Server({ server: httpServer });
 gameServer.define('hall', HallRoom);
@@ -299,5 +347,8 @@ httpServer.listen(PORT, async () => {
   await initDb();
   if (tgBot) {
     try { await tgBot.start(); } catch (e) { console.error('[telegram] setWebhook lỗi:', e.message); }
+  }
+  if (gameBotInst) {
+    try { await gameBotInst.start(); } catch (e) { console.error('[telegram-game] setWebhook lỗi:', e.message); }
   }
 });

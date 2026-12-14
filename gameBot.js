@@ -1,0 +1,380 @@
+// Bot game Telegram MỚI — THẮP HƯƠNG + XIN QUẺ (Diego chốt
+// 14/12/2026). Bot RIÊNG, webhook RIÊNG (POST /telegram/game/webhook),
+// KHÔNG dùng chung bot cảnh báo @Muse_xau_btc_bot và KHÔNG đụng đường
+// long-poll/rep phân tích của bot đó.
+//
+// Chỉ SỐNG khi có TELEGRAM_GAME_BOT_TOKEN (+ DATABASE_URL hoặc
+// HALL_TEST_TG=1 cho test). Thiếu -> module nằm im, server chạy bình
+// thường (xem gameBotEnabled + index.js).
+//
+// THẮP HƯƠNG + XIN QUẺ (mỗi tính năng 1 lượt/ngày theo ngày VN,
+// ĐỘC LẬP nhau — khấn rồi vẫn rút quẻ được và ngược lại):
+//  - PHẠM VI CHAT DUY NHẤT (Diego chốt 14/12/2026, thay hướng "mọi
+//    nơi" trước đó): lệnh game CHỈ thực thi trong chat
+//    -1002199771359 (nhóm của Diego). Chat khác (kể cả DM và group
+//    "test bot" -1005652834444) -> chỉ trả 1 dòng hướng về nhóm,
+//    KHÔNG tạo tài khoản, KHÔNG ghi log. Menu "/" cũng chỉ đăng ký
+//    theo scope chat đó (setMyCommands scope chat).
+//  - Kích hoạt: (a) lệnh /thaphuong | /xinque | /start | /help (kèm
+//    @tênbot) trong nhóm hoặc DM; (b) tin nhắn bắt đầu bằng @tênbot
+//    rồi tới chữ "thaphuong" | "xinque"; (c) trong DM, tin chỉ có chữ
+//    "thaphuong" | "xinque". Không phân biệt hoa/thường. Tin từ tài
+//    khoản bot khác và tin không khớp mẫu bị bỏ qua im lặng.
+//  - Tự tạo tài khoản THẦM LẶNG (thay đăng ký cũ): gặp tg_id chưa có
+//    thì tạo ngay — login 'tg<id>', tên hiển thị lấy từ tên Telegram
+//    qua bộ lọc tên nhẹ (bị chặn thì rơi về 'khach<id>' như luồng bot
+//    đăng ký), password_hash là hash ngẫu nhiên không dùng được (mẫu
+//    dòng bóng của admin). Tài khoản đã tồn tại giữ nguyên.
+//  - Luật 1 lần/ngày (ngày VN, mỗi tính năng sổ RIÊNG): khấn tra
+//    incense_logs (dùng CHUNG bảng với sảnh để streak thống nhất),
+//    rút quẻ tra fortune_logs. Đã dùng lượt hôm nay -> trả lời 1 dòng
+//    ngắn, KHÔNG in lại nội dung. Chưa dùng -> roll NGAY lúc đó theo
+//    TỈ LỆ CỐ ĐỊNH 10% hiếm / 90% thường (không dùng đường cong PnL
+//    — đường cong chỉ còn trong SẢNH 3D), KHÔNG dùng cơ chế
+//    pending-roll của sảnh — vì chỉ có 1 lượt/ngày nên không thể câu
+//    roll lại bằng cách mở/đóng.
+//  - Tin trả lời (reply vào tin kích hoạt, parse_mode HTML — CHỨNG
+//    THỰC nội dung): mention link tg://user?id=<id> + nội dung LUÔN
+//    lấy từ danh sách server (PRAYER_* / FORTUNE_* nguyên văn), không
+//    bao giờ lấy từ nội dung người dùng gõ. Khấn thường:
+//    `<mention> đã khấn: "xxx"`; khấn hiếm: cùng dòng mở đầu, câu
+//    khấn in đậm <b> trong khối <blockquote> + dòng "🔥 Lời khấn
+//    hiếm". Quẻ thường: `<mention> quẻ của con hôm nay: "Tên quẻ" —
+//    lời giải`; quẻ Cát: cùng dòng mở đầu, quẻ in đậm <b> trong khối
+//    <blockquote> + dòng "🍀 Quẻ Cát".
+const crypto = require('crypto');
+const { hashPassword } = require('./accounts');
+const nameFilter = require('./nameFilter');
+const { PRAYER_COMMON, PRAYER_RARE } = require('./prayerMath');
+const { drawFortune, FORTUNE_RARE_RATE } = require('./fortuneMath');
+const { dayKeyVN } = require('./welfare');
+const { escHtml } = require('./telegramBot');
+
+const ALREADY_TEXT = 'Hôm nay bạn đã thắp hương rồi — mai quay lại nhé.';
+const ALREADY_FORTUNE_TEXT = 'Hôm nay bạn đã rút quẻ rồi — mai quay lại nhé.';
+// Chat DUY NHẤT được thực thi lệnh game (Diego chốt 14/12/2026).
+const GAME_CHAT_ID = -1002199771359;
+// Dòng hướng về nhóm khi lệnh tới từ chat khác (không kèm link, không kèm id).
+const REDIRECT_TEXT = 'Lệnh này chỉ dùng trong nhóm của Thần Tài thôi nhé.';
+
+// Tỉ lệ hiếm CỐ ĐỊNH cho BOT (Diego chốt 14/12/2026): 10% / 90%.
+// Hai lượt rút: cổng 10% trước, trúng mới chọn đều trong kho hiếm.
+const BOT_RARE_RATE = FORTUNE_RARE_RATE; // 0.10 — một hằng số chung cho cả hai tính năng bot
+function rollBotPrayer(rng) {
+  const rand = typeof rng === 'function' ? rng : Math.random;
+  if (rand() < BOT_RARE_RATE) {
+    return { prayer: PRAYER_RARE[Math.floor(rand() * PRAYER_RARE.length)], rare: true };
+  }
+  return { prayer: PRAYER_COMMON[Math.floor(rand() * PRAYER_COMMON.length)], rare: false };
+}
+
+// Menu lệnh gõ "/" của bot (Diego chốt 14/12/2026): đăng ký qua
+// setMyCommands cùng lúc với setWebhook lúc boot. Mô tả tiếng Việt,
+// ngắn gọn. /start + /help chỉ trả lời hướng dẫn, không tính lượt ngày.
+const BOT_COMMANDS = [
+  { command: 'thaphuong', description: 'Dâng hương nhận lời khấn (1 lần/ngày)' },
+  { command: 'xinque', description: 'Rút một quẻ Kinh Dịch (1 lần/ngày)' },
+  { command: 'start', description: 'Bắt đầu với Thần Tài Tổ Đại' },
+  { command: 'help', description: 'Xem các lệnh của bot' },
+];
+
+// Nhận diện lệnh bot game (/thaphuong | /xinque) — hàm thuần để test
+// offline. botUsername: tên bot đã biết (qua getMe lúc start); null ->
+// dạng mention @tênbot không khớp (an toàn: không trả lời nhầm tin
+// nhắc bot khác), hai dạng còn lại vẫn chạy.
+function isBotCommandTrigger(text, chatType, botUsername, command) {
+  if (typeof text !== 'string') return false;
+  const t = text.trim();
+  if (!t) return false;
+  const first = t.split(/\s+/)[0];
+  if (first.startsWith('/')) {
+    return first.split('@')[0].toLowerCase() === `/${command}`;
+  }
+  const m = /^@([A-Za-z0-9_]{5,})\s+(\S+)/i.exec(t);
+  if (m) {
+    const word = m[2].toLowerCase().replace(/[,.!?;:]+$/, '');
+    return !!botUsername && m[1].toLowerCase() === String(botUsername).toLowerCase()
+      && word === command;
+  }
+  // DM, tin chỉ có đúng tên lệnh.
+  return chatType === 'private' && t.toLowerCase() === command;
+}
+function isThaphuongTrigger(text, chatType, botUsername) {
+  return isBotCommandTrigger(text, chatType, botUsername, 'thaphuong');
+}
+function isXinqueTrigger(text, chatType, botUsername) {
+  return isBotCommandTrigger(text, chatType, botUsername, 'xinque');
+}
+function isStartTrigger(text, chatType, botUsername) {
+  return isBotCommandTrigger(text, chatType, botUsername, 'start');
+}
+function isHelpTrigger(text, chatType, botUsername) {
+  return isBotCommandTrigger(text, chatType, botUsername, 'help');
+}
+
+// Tên hiển thị lấy từ Telegram: cho phép tên 2 ký tự (tên Việt 2 chữ
+// như 'An' rất thường gặp) — khác quy tắc 3–20 của màn chọn tên trên
+// web (tên tự đặt). Còn lại giữ nguyên: chỉ chữ/số/khoảng trắng.
+function cleanGameDisplayName(raw) {
+  if (typeof raw !== 'string') return null;
+  const name = raw.trim().replace(/\s+/g, ' ');
+  if (name.length < 2 || name.length > 20) return null;
+  if (!/^[\p{L}\p{N} ]+$/u.test(name)) return null;
+  return name;
+}
+
+function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBaseUrl, botUsername, nowFn, rng }) {
+  const api = (apiBase || 'https://api.telegram.org').replace(/\/+$/, '');
+  const base = (publicBaseUrl || 'https://trading-hall.onrender.com').replace(/\/+$/, '');
+  const now = typeof nowFn === 'function' ? nowFn : () => Date.now();
+  const rand = typeof rng === 'function' ? rng : Math.random;
+  let secret = null;
+  let username = botUsername || null;
+
+  async function tgCall(method, payload) {
+    const res = await fetch(`${api}/bot${token}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      throw new Error(`Telegram ${method} lỗi: ${data.description || res.status}`);
+    }
+    return data.result;
+  }
+
+  function sendMessage(chatId, text, opts = {}) {
+    const payload = { chat_id: chatId, text };
+    if (opts.html) payload.parse_mode = 'HTML';
+    if (opts.replyTo) payload.reply_to_message_id = opts.replyTo;
+    return tgCall('sendMessage', payload);
+  }
+
+  async function getOrCreateSecret() {
+    if (secret) return secret;
+    secret = await db.getSetting('telegram_game_webhook_secret');
+    if (!secret) {
+      secret = crypto.randomBytes(24).toString('hex');
+      await db.setSetting('telegram_game_webhook_secret', secret);
+    }
+    return secret;
+  }
+
+  // Boot: lấy tên bot (để khớp dạng mention) + đăng ký webhook riêng
+  // + đăng ký menu lệnh gõ "/". setMyCommands lỗi thì chỉ log (bot vẫn
+  // nhận lệnh gõ tay), không chặn boot.
+  async function start() {
+    try {
+      const me = await tgCall('getMe');
+      if (me && me.username) username = me.username;
+    } catch (e) {
+      console.error('[telegram-game] getMe lỗi (mention vẫn tắt):', e.message);
+    }
+    const s = await getOrCreateSecret();
+    await tgCall('setWebhook', {
+      url: `${base}/telegram/game/webhook`,
+      secret_token: s,
+      allowed_updates: ['message'],
+    });
+    console.log('[telegram-game] bot game đã đăng ký webhook về', `${base}/telegram/game/webhook`);
+    try {
+      await tgCall('setMyCommands', {
+        commands: BOT_COMMANDS,
+        scope: { type: 'chat', chat_id: GAME_CHAT_ID },
+      });
+      console.log('[telegram-game] đã đăng ký menu lệnh (scope chat -1002199771359): /thaphuong, /xinque, /start, /help');
+    } catch (e) {
+      console.error('[telegram-game] setMyCommands lỗi (bot vẫn nhận lệnh gõ tay):', e.message);
+    }
+  }
+
+  // ---- Tự tạo tài khoản thầm lặng ----
+  async function ensureAccount(from) {
+    let acc = await db.getAccountByTgId(from.id);
+    if (acc) return { account: acc, created: false };
+    let login = `tg${from.id}`;
+    if (await db.getAccountByUsername(login)) {
+      let found = null;
+      for (let i = 2; i < 100; i++) {
+        const cand = `${login}_${i}`;
+        if (!(await db.getAccountByUsername(cand))) { found = cand; break; }
+      }
+      login = found || `${login}_${Date.now() % 100000}`;
+    }
+    const passwordHash = hashPassword(crypto.randomBytes(32).toString('hex'));
+    try {
+      acc = await db.createAccount({
+        tgId: from.id, tgUsername: from.username || null,
+        loginUsername: login, passwordHash,
+      });
+    } catch (e) {
+      // Hai update gần như đồng thời: người thua cuộc đua nhận tài khoản cũ.
+      if (e && e.code === 'UNIQUE_TG') {
+        acc = await db.getAccountByTgId(from.id);
+        if (acc) return { account: acc, created: false };
+      }
+      throw e;
+    }
+    // Tên hiển thị từ tên Telegram: tên đầy đủ -> tên + 4 số cuối tg_id
+    // -> 'khach<tg_id>'; mỗi ứng viên qua đúng quy tắc sạch + bộ lọc
+    // tên nhẹ; ứng viên nào cũng rớt thì để NULL (web hỏi sau).
+    const full = `${from.first_name || ''} ${from.last_name || ''}`.trim().replace(/\s+/g, ' ');
+    const candidates = [];
+    if (full) candidates.push(full);
+    if (full) candidates.push(`${full} ${String(from.id).slice(-4)}`);
+    candidates.push(`khach${from.id}`);
+    for (const cand of candidates) {
+      const clean = cleanGameDisplayName(cand);
+      if (!clean) continue;
+      if (!nameFilter.checkName(clean).ok) continue;
+      try {
+        acc = await db.setDisplayName(acc.id, clean, clean.normalize('NFC').toLowerCase());
+        break;
+      } catch (e) { /* trùng tên hiển thị -> thử ứng viên sau */ }
+    }
+    return { account: acc, created: true };
+  }
+
+  // ---- Thắp hương: 1 lượt/ngày VN, roll ngay (tỉ lệ CỐ ĐỊNH 10%),
+  // ghi log, trả nội dung ----
+  async function handleThaphuong(from, chat, messageId) {
+    const nowMs = now();
+    const { account } = await ensureAccount(from);
+    const todayKey = dayKeyVN(new Date(nowMs));
+    const logs = await db.listIncenseLogs();
+    const already = logs.some((l) =>
+      Number(l.account_id) === account.id && dayKeyVN(new Date(l.ts)) === todayKey);
+    if (already) {
+      await sendMessage(chat.id, ALREADY_TEXT, { replyTo: messageId });
+      return { handled: true, already: true, rare: false, accountId: account.id };
+    }
+    const { prayer, rare } = rollBotPrayer(rand);
+    // Ghi điểm danh TRƯỚC khi gửi (log là nguồn sự thật của luật 1 lần/ngày).
+    await db.addIncenseLog(account.id, nowMs);
+    const displayName = account.display_name || from.first_name || 'bạn';
+    const mention = `<a href="tg://user?id=${from.id}">${escHtml(displayName)}</a>`;
+    const reply = rare
+      ? `${mention} đã khấn:\n<blockquote><b>${escHtml(prayer)}</b></blockquote>\n🔥 Lời khấn hiếm`
+      : `${mention} đã khấn: "${escHtml(prayer)}"`;
+    await sendMessage(chat.id, reply, { html: true, replyTo: messageId });
+    return { handled: true, already: false, rare, prayer, accountId: account.id };
+  }
+
+  // ---- Xin quẻ: 1 lượt/ngày VN, ĐỘC LẬP với lượt thắp hương
+  // (sổ fortune_logs riêng), roll ngay, ghi log, trả nội dung ----
+  async function handleXinque(from, chat, messageId) {
+    const nowMs = now();
+    const { account } = await ensureAccount(from);
+    const todayKey = dayKeyVN(new Date(nowMs));
+    const logs = await db.listFortuneLogs();
+    const already = logs.some((l) =>
+      Number(l.account_id) === account.id && dayKeyVN(new Date(l.ts)) === todayKey);
+    if (already) {
+      await sendMessage(chat.id, ALREADY_FORTUNE_TEXT, { replyTo: messageId });
+      return { handled: true, already: true, tier: null, accountId: account.id };
+    }
+    const fortune = drawFortune(rand);
+    // Ghi log TRƯỚC khi gửi (log là nguồn sự thật của luật 1 lần/ngày).
+    await db.addFortuneLog(account.id, nowMs);
+    const displayName = account.display_name || from.first_name || 'bạn';
+    const mention = `<a href="tg://user?id=${from.id}">${escHtml(displayName)}</a>`;
+    const body = `"${escHtml(fortune.name)}" — ${escHtml(fortune.text)}`;
+    const reply = fortune.tier === 'cat'
+      ? `${mention} quẻ của con hôm nay:\n<blockquote><b>${body}</b></blockquote>\n🍀 Quẻ Cát`
+      : `${mention} quẻ của con hôm nay: ${body}`;
+    await sendMessage(chat.id, reply, { html: true, replyTo: messageId });
+    return { handled: true, already: false, tier: fortune.tier, fortune, accountId: account.id };
+  }
+
+  // ---- /start + /help: chỉ hướng dẫn, không tính lượt ngày ----
+  function mentionHtml(from, account) {
+    const displayName = (account && account.display_name) || from.first_name || 'bạn';
+    return `<a href="tg://user?id=${from.id}">${escHtml(displayName)}</a>`;
+  }
+
+  async function handleStart(from, chat, messageId) {
+    const { account } = await ensureAccount(from);
+    const text = `${mentionHtml(from, account)} Chào mừng đến với Thần Tài Tổ Đại!\nMỗi ngày khấn 1 lần /thaphuong và rút 1 quẻ /xinque.\nGõ /help để xem các lệnh của bot.`;
+    await sendMessage(chat.id, text, { html: true, replyTo: messageId });
+    return { handled: true };
+  }
+
+  async function handleHelp(from, chat, messageId) {
+    const { account } = await ensureAccount(from);
+    const lines = BOT_COMMANDS.map((c) => `/${c.command} — ${c.description}`).join('\n');
+    const text = `${mentionHtml(from, account)} Các lệnh của bot:\n${lines}`;
+    await sendMessage(chat.id, text, { html: true, replyTo: messageId });
+    return { handled: true };
+  }
+
+  async function handleMessage(msg) {
+    const from = msg && msg.from;
+    const chat = msg && msg.chat;
+    if (!from || !from.id || from.is_bot) return { handled: false };
+    const text = typeof msg.text === 'string' ? msg.text : '';
+    const chatType = chat && chat.type;
+    const isGameCmd = isThaphuongTrigger(text, chatType, username)
+      || isXinqueTrigger(text, chatType, username)
+      || isStartTrigger(text, chatType, username)
+      || isHelpTrigger(text, chatType, username);
+    if (!isGameCmd) return { handled: false };
+    if (!chat || typeof chat.id !== 'number') return { handled: false };
+    // Phạm vi chat duy nhất: ngoài GAME_CHAT_ID thì KHÔNG thực thi,
+    // KHÔNG tạo tài khoản, KHÔNG ghi log — chỉ trả 1 dòng hướng về nhóm.
+    if (chat.id !== GAME_CHAT_ID) {
+      await sendMessage(chat.id, REDIRECT_TEXT, { replyTo: msg.message_id });
+      return { handled: true, redirected: true };
+    }
+    if (isThaphuongTrigger(text, chatType, username)) {
+      return handleThaphuong(from, chat, msg.message_id);
+    }
+    if (isXinqueTrigger(text, chatType, username)) {
+      return handleXinque(from, chat, msg.message_id);
+    }
+    if (isStartTrigger(text, chatType, username)) {
+      return handleStart(from, chat, msg.message_id);
+    }
+    if (isHelpTrigger(text, chatType, username)) {
+      return handleHelp(from, chat, msg.message_id);
+    }
+    return { handled: false };
+  }
+
+  // Handler cho POST /telegram/game/webhook (express). Sai secret -> 403.
+  async function webhookHandler(req, res) {
+    try {
+      const expected = await getOrCreateSecret();
+      const got = req.headers['x-telegram-bot-api-secret-token'];
+      if (got !== expected) return res.status(403).json({ ok: false });
+      const update = req.body || {};
+      if (update.message) await handleMessage(update.message);
+      return res.json({ ok: true });
+    } catch (e) {
+      console.error('[telegram-game] webhook lỗi:', e.message);
+      return res.status(500).json({ ok: false });
+    }
+  }
+
+  return {
+    start, webhookHandler, handleMessage, sendMessage,
+    _getSecret: getOrCreateSecret,
+    _botUsername: () => username,
+    _ensureAccount: ensureAccount,
+    _handleThaphuong: handleThaphuong,
+    _handleXinque: handleXinque,
+  };
+}
+
+// Kích hoạt hay không do index.js quyết qua env (xem điều kiện ở đó).
+function gameBotEnabled() {
+  return !!process.env.TELEGRAM_GAME_BOT_TOKEN &&
+    (!!process.env.DATABASE_URL || process.env.HALL_TEST_TG === '1');
+}
+
+module.exports = {
+  createGameBot, gameBotEnabled, isThaphuongTrigger, isXinqueTrigger,
+  isBotCommandTrigger, isStartTrigger, isHelpTrigger, rollBotPrayer,
+  BOT_RARE_RATE, BOT_COMMANDS, GAME_CHAT_ID, REDIRECT_TEXT,
+  ALREADY_TEXT, ALREADY_FORTUNE_TEXT, cleanGameDisplayName,
+};

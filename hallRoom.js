@@ -814,6 +814,11 @@ class HallRoom extends Room {
   // Token sai/thiếu -> từ chối join. Giá trị trả về thành client.auth.
   // Chống trùng: username đã online (hoặc đang giữ chỗ sau onAuth) -> từ chối.
   async onAuth(client, options) {
+    // SẢNH 3D ĐÃ ĐÓNG (Diego chốt 14/12/2026): mặc định chặn mọi lượt
+    // join mới. Mở lại bằng HALL_OPEN=1 (xem server/index.js).
+    if (process.env.HALL_OPEN !== '1') {
+      throw new ServerError(403, 'Sảnh 3D đã đóng — chơi tiếp trên bot Telegram @ThanTai_ToDai_bot');
+    }
     const acc = accounts.auth(options && options.token);
     if (!acc) throw new ServerError(400, 'Chưa đăng nhập');
     // Tài khoản DB chưa đặt tên hiển thị -> chặn join tới khi đặt xong

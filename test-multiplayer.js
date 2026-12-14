@@ -105,6 +105,11 @@ const { Client } = require('colyseus.js');
 const { pnlOf } = require('../server/hallRoom');
 const welfareMod = require('../server/welfare');
 
+// Sảnh 3D đã đóng mặc định (Diego chốt 14/12/2026) — suite mở lại bằng
+// HALL_OPEN=1 để các test phòng cũ chạy được; riêng server game bot
+// (serverG) ép HALL_OPEN=0 để test shutdown.
+process.env.HALL_OPEN = '1';
+
 const PORT = 2577;
 const ENDPOINT = `ws://localhost:${PORT}`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -2361,6 +2366,446 @@ async function main() {
         server2.kill('SIGTERM');
         tgMock.close();
       }
+    }
+
+    // --- Bot game Telegram MỚI: THẮP HƯƠNG + XIN QUẺ (Diego chốt 14/12/2026) ---
+    // Unit (mock API, in-memory DB) + production (server thật spawn với
+    // TELEGRAM_GAME_BOT_TOKEN). Bot riêng, webhook riêng
+    // /telegram/game/webhook — không đụng bot đăng ký hay long-poll.
+    {
+      const { createDb: mkDbG } = require('../server/db');
+      const { createDbAccounts: mkAccG } = require('../server/dbAccounts');
+      const { createPaperLedger: mkPlG } = require('../server/paperLedger');
+      const { createGameBot: mkBotG, isThaphuongTrigger: isTrigG, isXinqueTrigger: isXinG, isStartTrigger: isStartG, isHelpTrigger: isHelpG, BOT_COMMANDS: CMDS_G, GAME_CHAT_ID: GAME_CHAT_G, REDIRECT_TEXT: REDIRECT_G, rollBotPrayer: rollBotPrayerG, ALREADY_TEXT: ALREADY_G, ALREADY_FORTUNE_TEXT: ALREADY_FG } = require('../server/gameBot');
+      const PMG = require('../server/prayerMath');
+      const FMG = require('../server/fortuneMath');
+      // --- Nhận diện trigger (thuần) ---
+      check('GameBot trigger: /thaphuong trong nhóm -> khớp',
+        isTrigG('/thaphuong', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: /thaphuong@ThanTai_ToDai_bot + chữ thừa -> khớp',
+        isTrigG('/thaphuong@ThanTai_ToDai_bot xin khấn', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: /THAPHUONG hoa/thường -> khớp',
+        isTrigG('/THAPHUONG', 'group', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: /thaphuongx -> KHÔNG khớp',
+        !isTrigG('/thaphuongx', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: @ThanTai_ToDai_bot thaphuong (hoa/thường) -> khớp',
+        isTrigG('@thantai_todai_bot THAPHUONG', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: @bot_khac thaphuong -> KHÔNG khớp',
+        !isTrigG('@bot_khac thaphuong', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: mention mà chưa biết tên bot -> KHÔNG khớp (an toàn)',
+        !isTrigG('@ThanTai_ToDai_bot thaphuong', 'supergroup', null));
+      check('GameBot trigger: DM bare "thaphuong" -> khớp',
+        isTrigG('thaphuong', 'private', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: nhóm bare "thaphuong" -> KHÔNG khớp',
+        !isTrigG('thaphuong', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: tin thường / /xinque -> KHÔNG khớp',
+        !isTrigG('xin chào mọi người', 'supergroup', 'ThanTai_ToDai_bot')
+        && !isTrigG('/xinque', 'private', 'ThanTai_ToDai_bot'));
+      // --- Unit: auto-provision + luật 1 lần/ngày + định dạng trả lời ---
+      const gdb = mkDbG({ forceMemory: true });
+      await gdb.init();
+      const ga = mkAccG(gdb);
+      const gpl = mkPlG(gdb);
+      const gcalls = [];
+      const gmock = http.createServer((rq, rs) => {
+        let buf = '';
+        rq.on('data', (c) => { buf += c; });
+        rq.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(buf || '{}'); } catch { /* bỏ qua */ }
+          const m = /\/bot[^/]+\/(\w+)/.exec(rq.url || '');
+          gcalls.push({ method: m ? m[1] : '?', body });
+          rs.writeHead(200, { 'Content-Type': 'application/json' });
+          rs.end(JSON.stringify({ ok: true, result: true }));
+        });
+      });
+      await new Promise((r) => gmock.listen(0, r));
+      let gnow = Date.parse('2026-12-14T10:00:00+07:00');
+      const gbot = mkBotG({
+        db: gdb, dbAccounts: ga, paperLedger: gpl, token: 'GAMETOKEN',
+        apiBase: `http://localhost:${gmock.address().port}`, publicBaseUrl: 'http://localhost',
+        botUsername: 'ThanTai_ToDai_bot', nowFn: () => gnow,
+        rng: () => 0.99, // khấn thường cố định: check định dạng bên dưới yêu cầu dạng thường (dạng hiếm không có dấu ")
+      });
+      let gmid = 1;
+      const gsay = (text, from, chat) => gbot.handleMessage({ message_id: gmid++, from, chat, text });
+      const guser = (id, firstName, username) => ({ id, first_name: firstName, username });
+      const ggroup = { id: -1002199771359, type: 'supergroup' };
+      const gdm = (id) => ({ id, type: 'private' });
+      const gsends = () => gcalls.filter((c) => c.method === 'sendMessage');
+      const glast = () => gsends().pop();
+      const glastText = () => { const m = glast(); return m ? (m.body.text || '') : ''; };
+      const glogs = async () => (await gdb.listIncenseLogs()).length;
+      const r1 = await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      const acc1 = await ga.getByTelegram(777001);
+      check('GameBot: /thaphuong nhóm -> tự tạo tài khoản login tg777001, tên hiển thị "An"',
+        r1.handled && !r1.already && acc1 && acc1.login_username === 'tg777001'
+        && acc1.display_name === 'An', acc1 ? `login=${acc1.login_username} name=${acc1.display_name}` : 'không thấy tài khoản');
+      check('GameBot: tin trả lời mention tg://user?id=777001 + câu khấn trong ngoặc kép, parse_mode HTML + reply đúng tin',
+        glastText().includes('tg://user?id=777001') && glastText().includes('đã khấn: "')
+        && glast().body.parse_mode === 'HTML' && glast().body.reply_to_message_id === 1
+        && (PMG.PRAYER_COMMON.some((p) => glastText().includes(p))
+          || PMG.PRAYER_RARE.some((p) => glastText().includes(p))),
+        glastText().slice(0, 80));
+      const logs1 = await glogs();
+      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot: lần 2 cùng ngày VN -> từ chối 1 dòng, KHÔNG ghi thêm log',
+        glastText() === ALREADY_G && !glastText().includes('đã khấn')
+        && (await glogs()) === logs1, glastText());
+      gnow += 26 * 3600 * 1000; // sang ngày VN mới
+      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot: sang ngày mới -> khấn lại được, log tăng 1',
+        glastText().includes('đã khấn') && (await glogs()) === logs1 + 1);
+      const rM = await gsay('@ThanTai_ToDai_bot thaphuong', guser(777002, 'Bình', 'binh'), ggroup);
+      check('GameBot: dạng mention @bot + thaphuong -> khớp',
+        rM.handled && glastText().includes('tg://user?id=777002'));
+      const rD = await gsay('thaphuong', guser(777003, 'Chi', 'chi'), gdm(777003));
+      check('GameBot: DM bare "thaphuong" -> chỉ trả 1 dòng hướng về nhóm (phạm vi chat duy nhất)',
+        rD.handled && rD.redirected && glastText() === REDIRECT_G);
+      const beforeBot = gsends().length;
+      await gsay('/thaphuong', { id: 9288046809, is_bot: true, username: 'btczz_bot' }, ggroup);
+      await gsay('xin chào mọi người', guser(777004, 'Dung', 'dung'), ggroup);
+      check('GameBot: tin bot khác + tin thường -> bỏ qua im lặng',
+        gsends().length === beforeBot);
+      const rFake = await gsay('/thaphuong Lời khấn giả mạo của tôi', guser(777005, 'Giả', 'gia'), ggroup);
+      check('GameBot: CHỨNG THỰC — chữ người dùng gõ kèm lệnh không bao giờ lọt vào tin trả lời',
+        rFake.handled && !glastText().includes('giả mạo')
+        && (PMG.PRAYER_COMMON.some((p) => glastText().includes(p))
+          || PMG.PRAYER_RARE.some((p) => glastText().includes(p))),
+        glastText().slice(0, 80));
+      await gsay('/thaphuong', guser(777006, 'Admin', 'admin_fake'), ggroup);
+      const accF = await ga.getByTelegram(777006);
+      check('GameBot: tên Telegram dính bộ lọc (Admin) -> tên hiển thị rơi về khach<id>',
+        !!accF && /^khach\d+$/.test(accF.display_name || ''), `name=${accF && accF.display_name}`);
+      await ga.registerByTelegram(888002, 'cu_nguoi');
+      await gsay('/thaphuong', guser(888002, 'Cụ', 'cu_nguoi'), ggroup);
+      const accOld = await ga.getByTelegram(888002);
+      check('GameBot: tài khoản đã có (bot đăng ký cũ) -> dùng lại, login giữ nguyên',
+        !!accOld && accOld.login_username === 'cu_nguoi', `login=${accOld && accOld.login_username}`);
+      // Định dạng hiếm/thường qua rng tiêm được.
+      const botRare = mkBotG({
+        db: gdb, dbAccounts: ga, paperLedger: gpl, token: 'GAMETOKEN',
+        apiBase: `http://localhost:${gmock.address().port}`, publicBaseUrl: 'http://localhost',
+        botUsername: 'ThanTai_ToDai_bot', nowFn: () => gnow, rng: () => 0,
+      });
+      await botRare.handleMessage({ message_id: 900, from: guser(777101, 'Hiếm', 'hiem'), chat: ggroup, text: '/thaphuong' });
+      check('GameBot: câu hiếm -> <b> + <blockquote> + dòng 🔥 Lời khấn hiếm',
+        glastText().includes('<b>') && glastText().includes('<blockquote>')
+        && glastText().includes('🔥 Lời khấn hiếm')
+        && PMG.PRAYER_RARE.some((p) => glastText().includes(p)), glastText().slice(0, 120));
+      const botCommon = mkBotG({
+        db: gdb, dbAccounts: ga, paperLedger: gpl, token: 'GAMETOKEN',
+        apiBase: `http://localhost:${gmock.address().port}`, publicBaseUrl: 'http://localhost',
+        botUsername: 'ThanTai_ToDai_bot', nowFn: () => gnow, rng: () => 0.99,
+      });
+      await botCommon.handleMessage({ message_id: 901, from: guser(777102, 'Thường', 'thuong'), chat: ggroup, text: '/thaphuong' });
+      check('GameBot: câu thường -> ngoặc kép, KHÔNG có <b>/<blockquote>',
+        glastText().includes('đã khấn: "') && !glastText().includes('<b>')
+        && !glastText().includes('<blockquote>'), glastText().slice(0, 80));
+      // Mô phỏng tỉ lệ hiếm CỐ ĐỊNH của bot qua đúng hàm rollBotPrayer
+      // (không phụ thuộc PnL — đường cong chỉ còn trong sảnh).
+      // 2000 lượt, tỉ lệ hiếm kỳ vọng 10% (mỗi lời hiếm 2%).
+      let seed = 123456789;
+      const lcg = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+      let rareN = 0;
+      const rarePer = {};
+      for (let i = 0; i < 2000; i++) {
+        const r = rollBotPrayerG(lcg);
+        if (r.rare) { rareN++; rarePer[r.prayer] = (rarePer[r.prayer] || 0) + 1; }
+      }
+      const rareCounts = Object.values(rarePer);
+      check('GameBot: mô phỏng 2000 lượt khấn bot -> tỉ lệ hiếm quanh 10% (5–15%)',
+        rareN >= 100 && rareN <= 300, `rare=${rareN}/2000`);
+      check('GameBot: 5 lời hiếm chia đều — mỗi lời xuất hiện xấp xỉ nhau (không lệch hẳn về một lời)',
+        rareCounts.length === 5 && Math.min(...rareCounts) >= 10 && Math.max(...rareCounts) <= 100,
+        `mỗi lời: ${rareCounts.join('/')}`);
+      // Tài khoản đang lỗ sâu (PnL=-1500) vẫn roll theo tỉ lệ cố định:
+      // rng 0.05 -> hiếm, rng 0.5 -> thường (PnL không ảnh hưởng bot).
+      const mkGBot = (overrides = {}) => mkBotG({
+        db: gdb, dbAccounts: ga, paperLedger: gpl, token: 'GAMETOKEN',
+        apiBase: `http://localhost:${gmock.address().port}`, publicBaseUrl: 'http://localhost',
+        botUsername: 'ThanTai_ToDai_bot', nowFn: () => gnow, ...overrides,
+      });
+      const accLoss = await gbot._ensureAccount(guser(777301, 'Lỗ', 'lo'));
+      await gpl.ensure(accLoss.account.id);
+      await gpl.applyTrade(accLoss.account.id, -1500);
+      check('GameBot: tài khoản lỗ sâu PnL=-1500 đã ghi sổ',
+        Math.abs(gpl.pnlOf(await gpl.get(accLoss.account.id)) + 1500) < 1e-9,
+        `pnl=${gpl.pnlOf(await gpl.get(accLoss.account.id))}`);
+      await mkGBot({ rng: () => 0.05 }).handleMessage({ message_id: 910, from: guser(777301, 'Lỗ', 'lo'), chat: ggroup, text: '/thaphuong' });
+      check('GameBot: tài khoản lỗ sâu, rng 0.05 -> vẫn ra lời khấn HIẾM (tỉ lệ cố định)',
+        glastText().includes('<b>') && glastText().includes('🔥 Lời khấn hiếm'), glastText().slice(0, 80));
+      const accLoss2 = await gbot._ensureAccount(guser(777302, 'Lỗ2', 'lo2'));
+      await gpl.ensure(accLoss2.account.id);
+      await gpl.applyTrade(accLoss2.account.id, -1500);
+      await mkGBot({ rng: () => 0.5 }).handleMessage({ message_id: 911, from: guser(777302, 'Lỗ2', 'lo2'), chat: ggroup, text: '/thaphuong' });
+      check('GameBot: tài khoản lỗ sâu, rng 0.5 -> ra lời khấn THƯỜNG (tỉ lệ cố định)',
+        glastText().includes('đã khấn: "') && !glastText().includes('<b>'), glastText().slice(0, 80));
+      // --- Xin quẻ: trigger + 1 lượt/ngày + độc lập với thắp hương ---
+      check('GameBot xinque: bộ quẻ đủ 16 (4 Cát + 12 còn lại), tên + lời giải không rỗng',
+        FMG.FORTUNE_ALL.length === 16 && FMG.FORTUNE_CAT.length === 4 && FMG.FORTUNE_REST.length === 12
+        && FMG.FORTUNE_ALL.every((q) => q.name && q.text));
+      check('GameBot xinque trigger: /xinque trong nhóm -> khớp',
+        isXinG('/xinque', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot xinque trigger: /xinque@ThanTai_ToDai_bot -> khớp',
+        isXinG('/xinque@ThanTai_ToDai_bot', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot xinque trigger: @ThanTai_ToDai_bot xinque -> khớp',
+        isXinG('@ThanTai_ToDai_bot xinque', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot xinque trigger: DM bare "xinque" -> khớp',
+        isXinG('xinque', 'private', 'ThanTai_ToDai_bot'));
+      check('GameBot xinque trigger: @bot_khac xinque / /thaphuong -> KHÔNG khớp xinque',
+        !isXinG('@bot_khac xinque', 'supergroup', 'ThanTai_ToDai_bot')
+        && !isXinG('/thaphuong', 'supergroup', 'ThanTai_ToDai_bot'));
+      const flogs = async () => (await gdb.listFortuneLogs()).length;
+      const ilogsBeforeQ = await glogs();
+      const flogsBeforeQ = await flogs();
+      const rQ1 = await gsay('/xinque', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot xinque: rút quẻ -> trả lời có mention + "quẻ của con hôm nay" + tên 1 quẻ trong bộ 16',
+        rQ1.handled && !rQ1.already && glastText().includes('tg://user?id=777001')
+        && glastText().includes('quẻ của con hôm nay')
+        && FMG.FORTUNE_ALL.some((q) => glastText().includes(q.name)),
+        glastText().slice(0, 100));
+      check('GameBot xinque: rút quẻ chỉ ghi fortune_logs, không động incense_logs',
+        (await glogs()) === ilogsBeforeQ && (await flogs()) === flogsBeforeQ + 1);
+      await gsay('/xinque', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot xinque: lần 2 cùng ngày -> từ chối 1 dòng, không ghi thêm log',
+        glastText() === ALREADY_FG && (await flogs()) === flogsBeforeQ + 1, glastText());
+      const rQI = await gsay('/xinque', guser(777401, 'Độc', 'doc'), ggroup);
+      const rTI = await gsay('/thaphuong', guser(777401, 'Độc', 'doc'), ggroup);
+      check('GameBot: rút quẻ trước rồi thắp hương sau cùng ngày -> cả hai đều được (độc lập)',
+        rQI.handled && !rQI.already && rTI.handled && !rTI.already);
+      const rTI2 = await gsay('/thaphuong', guser(777402, 'Lập', 'lap'), ggroup);
+      const rQI2 = await gsay('/xinque', guser(777402, 'Lập', 'lap'), ggroup);
+      check('GameBot: thắp hương trước rồi rút quẻ sau cùng ngày -> cả hai đều được (độc lập)',
+        rTI2.handled && !rTI2.already && rQI2.handled && !rQI2.already);
+      const rQFake = await gsay('/xinque lời giả của tôi', guser(777403, 'GiảQ', 'giaq'), ggroup);
+      check('GameBot xinque: CHỨNG THỰC — chữ người dùng gõ không lọt vào tin trả lời',
+        rQFake.handled && !glastText().includes('lời giả')
+        && FMG.FORTUNE_ALL.some((q) => glastText().includes(q.name)), glastText().slice(0, 100));
+      await mkGBot({ rng: () => 0 }).handleMessage({ message_id: 920, from: guser(777404, 'Cát', 'cat'), chat: ggroup, text: '/xinque' });
+      check('GameBot xinque: quẻ Cát -> <b> + <blockquote> + dòng 🍀 Quẻ Cát',
+        glastText().includes('<b>') && glastText().includes('<blockquote>')
+        && glastText().includes('🍀 Quẻ Cát')
+        && FMG.FORTUNE_CAT.some((q) => glastText().includes(q.name)), glastText().slice(0, 120));
+      await mkGBot({ rng: () => 0.5 }).handleMessage({ message_id: 921, from: guser(777405, 'BìnhQ', 'binhq'), chat: ggroup, text: '/xinque' });
+      check('GameBot xinque: quẻ bậc khác -> hiện thường, KHÔNG có <b>/<blockquote>',
+        glastText().includes('quẻ của con hôm nay: "') && !glastText().includes('<b>')
+        && !glastText().includes('<blockquote>')
+        && FMG.FORTUNE_REST.some((q) => glastText().includes(q.name)), glastText().slice(0, 100));
+      // --- /start + /help: trigger + trả lời hướng dẫn ---
+      check('GameBot start trigger: /start, /start@bot, @bot start, DM bare "start" -> khớp',
+        isStartG('/start', 'group', 'ThanTai_ToDai_bot')
+        && isStartG('/start@ThanTai_ToDai_bot', 'supergroup', 'ThanTai_ToDai_bot')
+        && isStartG('@ThanTai_ToDai_bot start', 'supergroup', 'ThanTai_ToDai_bot')
+        && isStartG('start', 'private', 'ThanTai_ToDai_bot')
+        && !isStartG('/thaphuong', 'group', 'ThanTai_ToDai_bot')
+        && !isStartG('start', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot help trigger: /help, @bot help, DM bare "help" -> khớp',
+        isHelpG('/help', 'group', 'ThanTai_ToDai_bot')
+        && isHelpG('@ThanTai_ToDai_bot help', 'supergroup', 'ThanTai_ToDai_bot')
+        && isHelpG('help', 'private', 'ThanTai_ToDai_bot')
+        && !isHelpG('/start', 'group', 'ThanTai_ToDai_bot'));
+      await gsay('/start', guser(777501, 'Mới', 'moi'), ggroup);
+      check('GameBot /start: chào mừng + nhắc /thaphuong, /xinque',
+        glastText().includes('tg://user?id=777501') && glastText().includes('/thaphuong')
+        && glastText().includes('/xinque'), glastText().slice(0, 100));
+      await gsay('/help', guser(777501, 'Mới', 'moi'), ggroup);
+      check('GameBot /help: liệt kê đủ 4 lệnh',
+        ['/thaphuong', '/xinque', '/start', '/help'].every((c) => glastText().includes(c)),
+        glastText().slice(0, 120));
+      // --- Phạm vi chat duy nhất: ngoài -1002199771359 thì chỉ trả 1
+      // dòng hướng về nhóm, KHÔNG tạo tài khoản, KHÔNG ghi log ---
+      check('GameBot scope: GAME_CHAT_ID đúng -1002199771359',
+        GAME_CHAT_G === -1002199771359, `id=${GAME_CHAT_G}`);
+      const accsBeforeScope = (await gdb.listAccounts()).length;
+      const logsBeforeScope = await glogs();
+      await gsay('/thaphuong', guser(777601, 'Lạc', 'lac'), { id: -1005652834444, type: 'supergroup' });
+      check('GameBot scope: group test -1005652834444 -> chỉ 1 dòng hướng về nhóm, không thực thi',
+        glastText() === REDIRECT_G && !glastText().includes('đã khấn'), glastText());
+      check('GameBot scope: lệnh từ group khác -> KHÔNG tạo tài khoản, KHÔNG ghi log',
+        (await gdb.listAccounts()).length === accsBeforeScope
+        && (await glogs()) === logsBeforeScope);
+      await gsay('/thaphuong', guser(777602, 'Dm', 'dm'), gdm(777602));
+      check('GameBot scope: DM bare "thaphuong" -> cũng chỉ 1 dòng hướng về nhóm',
+        glastText() === REDIRECT_G);
+      check('GameBot scope: DM -> KHÔNG tạo tài khoản, KHÔNG ghi log',
+        (await gdb.listAccounts()).length === accsBeforeScope
+        && (await glogs()) === logsBeforeScope);
+      await gsay('/xinque', guser(777603, 'LạcQ', 'lacq'), { id: -1005652834444, type: 'supergroup' });
+      check('GameBot scope: /xinque từ group khác -> 1 dòng hướng về nhóm',
+        glastText() === REDIRECT_G);
+      const rScopeOk = await gsay('/thaphuong', guser(777604, 'Đúng', 'dung'), ggroup);
+      check('GameBot scope: lệnh từ -1002199771359 -> thực thi bình thường',
+        rScopeOk.handled && !rScopeOk.redirected && glastText().includes('đã khấn'));
+      // 2000 lượt, tỉ lệ Cát kỳ vọng 10% (mỗi quẻ Cát 2,5%).
+      let seedF = 987654321;
+      const lcgF = () => { seedF = (seedF * 1103515245 + 12345) % 2147483648; return seedF / 2147483648; };
+      let catN = 0;
+      const catPer = {};
+      for (let i = 0; i < 2000; i++) {
+        const f = FMG.drawFortune(lcgF);
+        if (f.tier === 'cat') { catN++; catPer[f.name] = (catPer[f.name] || 0) + 1; }
+      }
+      const catCounts = Object.values(catPer);
+      check('GameBot xinque: mô phỏng 2000 lượt rút -> tỉ lệ Cát quanh 10% (5–15%)',
+        catN >= 100 && catN <= 300, `cat=${catN}/2000`);
+      check('GameBot xinque: 4 quẻ Cát chia đều — mỗi quẻ xuất hiện xấp xỉ nhau (không lệch hẳn về một quẻ)',
+        catCounts.length === 4 && Math.min(...catCounts) >= 10 && Math.max(...catCounts) <= 100,
+        `mỗi quẻ: ${catCounts.join('/')}`);
+      gnow += 26 * 3600 * 1000; // sang ngày VN mới (16/12)
+      const rQNext = await gsay('/xinque', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot xinque: sang ngày mới -> rút lại được',
+        rQNext.handled && !rQNext.already && glastText().includes('quẻ của con hôm nay'));
+      // Webhook: sai secret -> 403; đúng secret -> 200 + gửi lời khấn.
+      const mkReq = (headers, body) => ({ headers, body });
+      const mkRes = () => {
+        const r = { statusCode: 200, body: null };
+        r.status = (c) => { r.statusCode = c; return r; };
+        r.json = (o) => { r.body = o; return r; };
+        return r;
+      };
+      const secG = await gbot._getSecret();
+      const resBad = mkRes();
+      await gbot.webhookHandler(mkReq({ 'x-telegram-bot-api-secret-token': 'sai-secret' },
+        { update_id: 1, message: { message_id: 950, from: guser(777201, 'Webhook', 'wh'), chat: ggroup, text: '/thaphuong' } }), resBad);
+      check('GameBot webhook: sai secret -> 403', resBad.statusCode === 403, `status=${resBad.statusCode}`);
+      const resOk = mkRes();
+      const sendsBeforeWh = gsends().length;
+      await gbot.webhookHandler(mkReq({ 'x-telegram-bot-api-secret-token': secG },
+        { update_id: 2, message: { message_id: 951, from: guser(777201, 'Webhook', 'wh'), chat: ggroup, text: '/thaphuong' } }), resOk);
+      check('GameBot webhook: đúng secret -> 200 + gửi lời khấn qua mock API',
+        resOk.statusCode === 200 && resOk.body && resOk.body.ok === true
+        && gsends().length === sendsBeforeWh + 1 && glastText().includes('đã khấn'));
+      // setMyCommands lúc boot: gọi start() qua mock API, kiểm tra
+      // payload — đúng 4 lệnh + đúng mô tả + scope chat -1002199771359.
+      await gbot.start();
+      const cmdCall = gcalls.find((c) => c.method === 'setMyCommands');
+      check('GameBot setMyCommands: boot đăng ký đúng 4 lệnh, đúng mô tả, scope chat -1002199771359',
+        !!cmdCall && JSON.stringify(cmdCall.body.commands) === JSON.stringify(CMDS_G)
+        && cmdCall.body.scope && cmdCall.body.scope.type === 'chat'
+        && cmdCall.body.scope.chat_id === -1002199771359,
+        cmdCall ? JSON.stringify(cmdCall.body) : 'không thấy setMyCommands');
+      gmock.close();
+      // --- Production: server thật spawn với TELEGRAM_GAME_BOT_TOKEN ---
+      const PORTG = 2591, TGPORTG = 2592;
+      const BASEG = `http://localhost:${PORTG}`;
+      const tgCallsG = [];
+      const tgMockG = http.createServer((rq, rs) => {
+        let buf = '';
+        rq.on('data', (c) => { buf += c; });
+        rq.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(buf || '{}'); } catch { /* bỏ qua */ }
+          const m = /\/bot[^/]+\/(\w+)/.exec(rq.url || '');
+          tgCallsG.push({ method: m ? m[1] : '?', body });
+          rs.writeHead(200, { 'Content-Type': 'application/json' });
+          rs.end(JSON.stringify({ ok: true, result: { username: 'ThanTai_ToDai_bot' } }));
+        });
+      });
+      await new Promise((r) => tgMockG.listen(TGPORTG, r));
+      const serverG = spawn('node', [path.join(__dirname, '..', 'server', 'index.js')], {
+        env: {
+          ...process.env, PORT: String(PORTG),
+          TELEGRAM_GAME_BOT_TOKEN: 'GAMETESTTOKEN', TELEGRAM_GAME_API_BASE: `http://localhost:${TGPORTG}`,
+          HALL_TEST_TG: '1', PUBLIC_BASE_URL: BASEG, HALL_OPEN: '0',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      serverG.stderr.on('data', (d) => process.stderr.write('[serverG-err] ' + d));
+      try {
+        await (async () => {
+          const start = Date.now();
+          for (;;) {
+            try { const r = await fetch(`${BASEG}/health`); if (r.ok) return; } catch {}
+            if (Date.now() - start > 15000) throw new Error('ServerG không lên sau 15s');
+            await sleep(300);
+          }
+        })();
+        // /health trả ngay khi server bắt đầu lắng nghe, còn setWebhook
+        // chạy bất đồng bộ sau initDb trong callback listen — chờ tới
+        // 10 giây thay vì kiểm tra ngay (tránh race làm test chập chờn).
+        await waitFor(() => tgCallsG.find((c) => c.method === 'setWebhook'), 10000, 'serverG gọi setWebhook').catch(() => null);
+        const whG = tgCallsG.find((c) => c.method === 'setWebhook');
+        check('GameBot production: boot gọi setWebhook về /telegram/game/webhook kèm secret_token',
+          !!whG && !!whG.body.secret_token && String(whG.body.url || '').includes('/telegram/game/webhook'),
+          whG ? String(whG.body.url) : 'không thấy setWebhook');
+        const cmdG = tgCallsG.find((c) => c.method === 'setMyCommands');
+        check('GameBot production: boot gọi setMyCommands đúng 4 lệnh + scope chat -1002199771359',
+          !!cmdG && JSON.stringify(cmdG.body.commands) === JSON.stringify(CMDS_G)
+          && cmdG.body.scope && cmdG.body.scope.type === 'chat'
+          && cmdG.body.scope.chat_id === -1002199771359,
+          cmdG ? JSON.stringify(cmdG.body) : 'không thấy setMyCommands');
+        const secretG = whG && whG.body.secret_token;
+        const sendUpdG = async (update, sec) => {
+          const r = await fetch(`${BASEG}/telegram/game/webhook`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': sec },
+            body: JSON.stringify(update),
+          });
+          return r.status;
+        };
+        let msgSeqG = 200;
+        const updG = (text, fromId = 777111) => ({
+          update_id: Math.floor(Math.random() * 1e9),
+          message: {
+            message_id: ++msgSeqG,
+            from: { id: fromId, first_name: 'Prod', username: 'prod_user' },
+            chat: { id: -1002199771359, type: 'supergroup' }, text,
+          },
+        });
+        const lastTextG = () => {
+          const m = tgCallsG.filter((c) => c.method === 'sendMessage').pop();
+          return m ? (m.body.text || '') : '';
+        };
+        const badG = await sendUpdG(updG('/thaphuong'), 'sai-secret');
+        check('GameBot production: webhook sai secret -> 403', badG === 403, `status=${badG}`);
+        const okG = await sendUpdG(updG('/thaphuong'), secretG);
+        check('GameBot production: /thaphuong qua webhook thật -> 200 + mock API nhận lời khấn có mention',
+          okG === 200 && lastTextG().includes('tg://user?id=777111') && lastTextG().includes('đã khấn'),
+          lastTextG().slice(0, 80));
+        const againG = await sendUpdG(updG('/thaphuong'), secretG);
+        check('GameBot production: lần 2 cùng ngày -> từ chối, không khấn lại',
+          againG === 200 && lastTextG() === ALREADY_G, lastTextG());
+        const okQ = await sendUpdG(updG('/xinque', 777112), secretG);
+        check('GameBot production: /xinque qua webhook thật -> 200 + mock API nhận quẻ',
+          okQ === 200 && lastTextG().includes('quẻ của con hôm nay'), lastTextG().slice(0, 80));
+        const againQ = await sendUpdG(updG('/xinque', 777112), secretG);
+        check('GameBot production: rút quẻ lần 2 cùng ngày -> từ chối',
+          againQ === 200 && lastTextG() === ALREADY_FG, lastTextG());
+        // --- Shutdown sảnh 3D (serverG chạy với HALL_OPEN=0): trang
+        // thông báo thay client, chặn join phòng hall, /health + webhook
+        // bot vẫn sống ---
+        const rootG = await fetch(`${BASEG}/`);
+        const rootTextG = await rootG.text();
+        check('Shutdown sảnh: GET / trả trang thông báo có link bot, không còn client 3D',
+          rootG.status === 200 && rootTextG.includes('t.me/ThanTai_ToDai_bot')
+          && rootTextG.includes('Thần Tài Tổ Đại')
+          && !rootTextG.includes('main.js') && !rootTextG.includes('<canvas')
+          && !rootTextG.includes('three.min.js'), rootTextG.slice(0, 120));
+        const idxG = await fetch(`${BASEG}/index.html`);
+        const idxTextG = await idxG.text();
+        check('Shutdown sảnh: GET /index.html cũng trả trang thông báo',
+          idxG.status === 200 && idxTextG.includes('t.me/ThanTai_ToDai_bot'), idxTextG.slice(0, 80));
+        const healthG = await fetch(`${BASEG}/health`);
+        check('Shutdown sảnh: /health vẫn 200 (keep-awake)', healthG.status === 200);
+        let hallErrG = '';
+        try {
+          const cH = new Client(`ws://localhost:${PORTG}`);
+          await cH.joinOrCreate('hall', {});
+        } catch (e) { hallErrG = String((e && e.message) || e); }
+        check('Shutdown sảnh: join phòng hall bị từ chối',
+          /Sảnh 3D đã đóng/.test(hallErrG), hallErrG.slice(0, 120));
+      } finally {
+        serverG.kill('SIGTERM');
+        tgMockG.close();
+      }
+      // Server chính (không có TELEGRAM_GAME_BOT_TOKEN) chạy bình thường:
+      // route game không được mount -> 404, /health vẫn OK.
+      const noTok = await fetch(`http://localhost:${PORT}/telegram/game/webhook`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+      }).then((r) => r.status).catch(() => -1);
+      check('GameBot: server không có token game -> route /telegram/game/webhook không mount (404/403) nhưng server vẫn sống',
+        noTok === 404 || noTok === 403, `status=${noTok}`);
     }
 
     // --- Server 6: tài khoản DB GIAO DỊCH PAPER (không env TRADING_ENABLED)

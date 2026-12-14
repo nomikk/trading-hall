@@ -102,6 +102,16 @@ const MIGRATIONS = [
      created_at TIMESTAMPTZ DEFAULT now()
    )`,
   `CREATE INDEX IF NOT EXISTS idx_incense_logs_account ON incense_logs (account_id, created_at)`,
+  // Log rút quẻ của bot game (Diego chốt 14/12/2026): 1 dòng mỗi lần rút
+  // quẻ THẬT SỰ. Sổ RIÊNG với incense_logs — giới hạn 1 quẻ/ngày VN
+  // ĐỘC LẬP với lượt thắp hương (khấn rồi vẫn rút quẻ được và ngược
+  // lại); chỉ tính UNIQUE theo (account_id, ngày VN).
+  `CREATE TABLE IF NOT EXISTS fortune_logs (
+     id SERIAL PRIMARY KEY,
+     account_id INTEGER NOT NULL REFERENCES accounts(id),
+     created_at TIMESTAMPTZ DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_fortune_logs_account ON fortune_logs (account_id, created_at)`,
 ];
 
 const CHAT_KEEP = 200;
@@ -432,6 +442,23 @@ function createPgDb(connectionString) {
          ORDER BY l.id ASC`);
       return rows.map(normIncense);
     },
+    // ---- Log rút quẻ bot game (sổ riêng với incense_logs) ----
+    async addFortuneLog(accountId, tsMs) {
+      if (tsMs) {
+        await query('INSERT INTO fortune_logs (account_id, created_at) VALUES ($1, to_timestamp($2 / 1000.0))',
+          [accountId, tsMs]);
+      } else {
+        await query('INSERT INTO fortune_logs (account_id) VALUES ($1)', [accountId]);
+      }
+    },
+    async listFortuneLogs() {
+      const rows = await query(
+        'SELECT account_id, created_at FROM fortune_logs ORDER BY id ASC');
+      return rows.map((r) => ({
+        account_id: Number(r.account_id),
+        ts: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
+      }));
+    },
     // Xóa tài khoản DB + toàn bộ dữ liệu gắn theo (admin dùng để reset cho
     // Diego test lại luồng bot). Chỉ xóa trong các bảng DB — tài khoản cứng
     // không nằm ở đây nên không bị ảnh hưởng.
@@ -439,6 +466,7 @@ function createPgDb(connectionString) {
       const acc = await this.getAccountById(id);
       if (!acc) return false;
       await query('DELETE FROM incense_logs WHERE account_id = $1', [id]);
+      await query('DELETE FROM fortune_logs WHERE account_id = $1', [id]);
       await query('DELETE FROM trades WHERE account_id = $1', [id]);
       await query('DELETE FROM paper_events WHERE account_id = $1', [id]);
       await query('DELETE FROM paper_accounts WHERE account_id = $1', [id]);
@@ -464,6 +492,7 @@ function createMemoryDb() {
   const chat = [];           // chat_messages rows (cũ -> mới), cắt ở CHAT_KEEP
   const npcMem = new Map();  // account_key -> object trí nhớ Mây (bản sao sâu)
   const incense = [];        // incense_logs rows {account_id, ts} (cũ -> mới)
+  const fortune = [];        // fortune_logs rows {account_id, ts} (cũ -> mới)
   let nextId = 1;
   let nextTradeId = 1;
   let nextChatId = 1;
@@ -659,6 +688,13 @@ function createMemoryDb() {
         };
       });
     },
+    // ---- Log rút quẻ bot game (mô phỏng đúng interface bản pg) ----
+    async addFortuneLog(accountId, tsMs) {
+      fortune.push({ account_id: Number(accountId), ts: tsMs || Date.now() });
+    },
+    async listFortuneLogs() {
+      return fortune.map((r) => ({ account_id: r.account_id, ts: r.ts }));
+    },
     async deleteAccount(id) {
       const nid = Number(id);
       if (!byId.has(nid)) return false;
@@ -667,6 +703,9 @@ function createMemoryDb() {
       npcMem.delete('db:' + nid);
       for (let i = incense.length - 1; i >= 0; i--) {
         if (incense[i].account_id === nid) incense.splice(i, 1);
+      }
+      for (let i = fortune.length - 1; i >= 0; i--) {
+        if (fortune[i].account_id === nid) fortune.splice(i, 1);
       }
       for (const [tid, t] of trades) if (t.account_id === nid) trades.delete(tid);
       for (let i = events.length - 1; i >= 0; i--) {
