@@ -2376,7 +2376,7 @@ async function main() {
       const { createDb: mkDbG } = require('../server/db');
       const { createDbAccounts: mkAccG } = require('../server/dbAccounts');
       const { createPaperLedger: mkPlG } = require('../server/paperLedger');
-      const { createGameBot: mkBotG, isThaphuongTrigger: isTrigG, isXinqueTrigger: isXinG, BOT_COMMANDS: CMDS_G, GAME_CHAT_ID: GAME_CHAT_G, REDIRECT_TEXT: REDIRECT_G, rollBotPrayer: rollBotPrayerG, alreadyThaphuongText: alreadyThaphuongG, alreadyXinqueText: alreadyXinqueG } = require('../server/gameBot');
+      const { createGameBot: mkBotG, isThaphuongTrigger: isTrigG, isXinqueTrigger: isXinG, BOT_COMMANDS: CMDS_G, BOT_COOLDOWN_MS: BOT_CD_G, GAME_CHAT_ID: GAME_CHAT_G, REDIRECT_TEXT: REDIRECT_G, rollBotPrayer: rollBotPrayerG, cooldownThaphuongText: cooldownThaphuongG, cooldownXinqueText: cooldownXinqueG, fmtCooldownMinutes: fmtCooldownMinutesG } = require('../server/gameBot');
       const WELF = require('../server/welfare');
       const PMG = require('../server/prayerMath');
       const FMG = require('../server/fortuneMath');
@@ -2428,7 +2428,22 @@ async function main() {
           && WELF.dayKeyVN(new Date(t + (totalMin - 1) * 60000)) === WELF.dayKeyVN(new Date(t)),
           `${hours}h${minutes}m`);
       }
-      // --- Unit: auto-provision + luật 1 lần/ngày + định dạng trả lời ---
+      // --- Unit: cooldown 10 phút mỗi lệnh (Diego chốt 15/12/2026,
+      // thay giới hạn 1 lần/ngày) ---
+      check('Cooldown 10 phút: BOT_COOLDOWN_MS đúng 10 phút',
+        BOT_CD_G === 10 * 60 * 1000, `ms=${BOT_CD_G}`);
+      check('Cooldown 10 phút: fmtCooldownMinutes làm tròn lên, không bao giờ 0, tối đa 10',
+        fmtCooldownMinutesG(600000) === 10 && fmtCooldownMinutesG(599999) === 10
+        && fmtCooldownMinutesG(300000) === 5 && fmtCooldownMinutesG(30001) === 1
+        && fmtCooldownMinutesG(60000) === 1 && fmtCooldownMinutesG(1) === 1
+        && fmtCooldownMinutesG(0) === 1 && fmtCooldownMinutesG(11 * 60000) === 10);
+      check('Cooldown 10 phút: câu trả lời mềm thắp hương đúng giọng cũ, báo phút',
+        cooldownThaphuongG(600000) === 'Bạn vừa thắp hương rồi — còn 10 phút nữa mới khấn lại được nhé.'
+        && cooldownThaphuongG(30000) === 'Bạn vừa thắp hương rồi — còn 1 phút nữa mới khấn lại được nhé.');
+      check('Cooldown 10 phút: câu trả lời mềm xin quẻ đúng giọng cũ, báo phút',
+        cooldownXinqueG(600000) === 'Bạn vừa rút quẻ rồi — còn 10 phút nữa mới rút lại được nhé.'
+        && cooldownXinqueG(30000) === 'Bạn vừa rút quẻ rồi — còn 1 phút nữa mới rút lại được nhé.');
+      // --- Unit: auto-provision + luật cooldown 10 phút + định dạng trả lời ---
       const gdb = mkDbG({ forceMemory: true });
       await gdb.init();
       const ga = mkAccG(gdb);
@@ -2476,21 +2491,34 @@ async function main() {
         glastText().slice(0, 80));
       const logs1 = await glogs();
       await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
-      check('GameBot: lần 2 cùng ngày VN -> từ chối 1 dòng kèm thời gian còn lại tới 00:00 VN (10:00 -> còn 14 giờ), KHÔNG ghi thêm log',
-        glastText() === alreadyThaphuongG(gnow)
-        && glastText() === 'Hôm nay bạn đã thắp hương rồi — còn 14 giờ nữa mới khấn lại được nhé.'
+      check('GameBot: gọi lại ngay (trong cooldown 10 phút) -> từ chối mềm 1 dòng còn 10 phút, KHÔNG ghi thêm log',
+        glastText() === cooldownThaphuongG(BOT_CD_G)
+        && glastText() === 'Bạn vừa thắp hương rồi — còn 10 phút nữa mới khấn lại được nhé.'
         && !glastText().includes('đã khấn')
         && (await glogs()) === logs1, glastText());
-      gnow += 26 * 3600 * 1000; // sang ngày VN mới
+      gnow += 9 * 60 * 1000; // còn 1 phút cooldown
       await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
-      check('GameBot: sang ngày mới -> khấn lại được, log tăng 1',
+      check('GameBot: còn đúng 1 phút cooldown -> còn 1 phút nữa, KHÔNG ghi thêm log',
+        glastText() === cooldownThaphuongG(60 * 1000)
+        && glastText() === 'Bạn vừa thắp hương rồi — còn 1 phút nữa mới khấn lại được nhé.'
+        && (await glogs()) === logs1, glastText());
+      gnow += 60 * 1000; // đúng 10 phút sau lần khấn đầu -> hết cooldown
+      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot: đúng 10 phút sau lần khấn -> hết cooldown, khấn lại được, log tăng 1',
         glastText().includes('đã khấn') && (await glogs()) === logs1 + 1);
-      gnow = Date.parse('2026-12-15T23:30:00+07:00'); // cùng ngày VN, còn 30 phút
+      gnow += 5 * 60 * 1000; // còn 5 phút cooldown sau lần khấn thứ hai
       await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
-      check('GameBot: gọi lại lúc 23:30 cùng ngày -> còn 30 phút nữa (dưới 1 giờ chỉ hiện phút), KHÔNG ghi thêm log',
-        glastText() === alreadyThaphuongG(gnow)
-        && glastText() === 'Hôm nay bạn đã thắp hương rồi — còn 30 phút nữa mới khấn lại được nhé.'
+      check('GameBot: còn 5 phút cooldown -> còn 5 phút nữa, KHÔNG ghi thêm log',
+        glastText() === 'Bạn vừa thắp hương rồi — còn 5 phút nữa mới khấn lại được nhé.'
         && (await glogs()) === logs1 + 1, glastText());
+      gnow += 5 * 60 * 1000; // đúng 10 phút sau lần khấn thứ hai -> hết cooldown
+      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot: hết cooldown lần nữa -> khấn lại được, log tăng 1',
+        glastText().includes('đã khấn') && (await glogs()) === logs1 + 2);
+      gnow = Date.parse('2026-12-15T23:30:00+07:00'); // cùng ngày VN, đã qua cooldown từ lâu
+      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot: KHÔNG còn giới hạn ngày — cùng ngày VN, hết cooldown là khấn lại được, log tăng 1',
+        glastText().includes('đã khấn') && (await glogs()) === logs1 + 3);
       const rM = await gsay('@ThanTai_ToDai_bot thaphuong', guser(777002, 'Bình', 'binh'), ggroup);
       check('GameBot: dạng mention @bot + thaphuong -> khớp',
         rM.handled && glastText().includes('tg://user?id=777002'));
@@ -2603,17 +2631,28 @@ async function main() {
       check('GameBot xinque: rút quẻ chỉ ghi fortune_logs, không động incense_logs',
         (await glogs()) === ilogsBeforeQ && (await flogs()) === flogsBeforeQ + 1);
       await gsay('/xinque', guser(777001, 'An', 'an_nguyen'), ggroup);
-      check('GameBot xinque: lần 2 cùng ngày -> từ chối 1 dòng kèm thời gian còn lại tới 00:00 VN (23:30 -> còn 30 phút), không ghi thêm log',
-        glastText() === alreadyXinqueG(gnow)
-        && glastText() === 'Hôm nay bạn đã rút quẻ rồi — còn 30 phút nữa mới rút lại được nhé.'
+      check('GameBot xinque: gọi lại ngay -> cooldown mềm 1 dòng còn 10 phút, không ghi thêm log',
+        glastText() === cooldownXinqueG(BOT_CD_G)
+        && glastText() === 'Bạn vừa rút quẻ rồi — còn 10 phút nữa mới rút lại được nhé.'
+        && !glastText().includes('quẻ của con hôm nay')
         && (await flogs()) === flogsBeforeQ + 1, glastText());
+      gnow += 5 * 60 * 1000; // còn 5 phút cooldown
+      await gsay('/xinque', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot xinque: còn 5 phút cooldown -> còn 5 phút nữa, không ghi thêm log',
+        glastText() === 'Bạn vừa rút quẻ rồi — còn 5 phút nữa mới rút lại được nhé.'
+        && (await flogs()) === flogsBeforeQ + 1, glastText());
+      gnow += 5 * 60 * 1000; // đúng 10 phút sau lần rút -> hết cooldown
+      const rQ2 = await gsay('/xinque', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot xinque: hết cooldown 10 phút -> rút lại được, log tăng 1',
+        rQ2.handled && !rQ2.already && glastText().includes('quẻ của con hôm nay')
+        && (await flogs()) === flogsBeforeQ + 2, glastText());
       const rQI = await gsay('/xinque', guser(777401, 'Độc', 'doc'), ggroup);
       const rTI = await gsay('/thaphuong', guser(777401, 'Độc', 'doc'), ggroup);
-      check('GameBot: rút quẻ trước rồi thắp hương sau cùng ngày -> cả hai đều được (độc lập)',
+      check('GameBot: rút quẻ trước rồi thắp hương sau cùng lúc -> cả hai đều được (độc lập)',
         rQI.handled && !rQI.already && rTI.handled && !rTI.already);
       const rTI2 = await gsay('/thaphuong', guser(777402, 'Lập', 'lap'), ggroup);
       const rQI2 = await gsay('/xinque', guser(777402, 'Lập', 'lap'), ggroup);
-      check('GameBot: thắp hương trước rồi rút quẻ sau cùng ngày -> cả hai đều được (độc lập)',
+      check('GameBot: thắp hương trước rồi rút quẻ sau cùng lúc -> cả hai đều được (độc lập)',
         rTI2.handled && !rTI2.already && rQI2.handled && !rQI2.already);
       const rQFake = await gsay('/xinque lời giả của tôi', guser(777403, 'GiảQ', 'giaq'), ggroup);
       check('GameBot xinque: CHỨNG THỰC — chữ người dùng gõ không lọt vào tin trả lời',
@@ -2693,9 +2732,11 @@ async function main() {
       check('GameBot xinque: 4 quẻ Cát chia đều — mỗi quẻ xuất hiện xấp xỉ nhau (không lệch hẳn về một quẻ)',
         catCounts.length === 4 && Math.min(...catCounts) >= 10 && Math.max(...catCounts) <= 100,
         `mỗi quẻ: ${catCounts.join('/')}`);
-      gnow += 26 * 3600 * 1000; // sang ngày VN mới (16/12)
+      // Không còn giới hạn ngày: vẫn cùng ngày VN, hết cooldown 10 phút
+      // sau lần rút 23:40 là rút lại được.
+      gnow += 10 * 60 * 1000;
       const rQNext = await gsay('/xinque', guser(777001, 'An', 'an_nguyen'), ggroup);
-      check('GameBot xinque: sang ngày mới -> rút lại được',
+      check('GameBot xinque: hết cooldown 10 phút (vẫn cùng ngày VN) -> rút lại được',
         rQNext.handled && !rQNext.already && glastText().includes('quẻ của con hôm nay'));
       // Webhook: sai secret -> 403; đúng secret -> 200 + gửi lời khấn.
       const mkReq = (headers, body) => ({ headers, body });
@@ -2901,16 +2942,16 @@ async function main() {
           okG === 200 && lastTextG().includes('tg://user?id=777111') && lastTextG().includes('đã khấn'),
           lastTextG().slice(0, 80));
         const againG = await sendUpdG(updG('/thaphuong'), secretG);
-        check('GameBot production: lần 2 cùng ngày -> từ chối 1 dòng kèm thời gian còn lại tới 00:00 VN',
-          againG === 200 && lastTextG().startsWith('Hôm nay bạn đã thắp hương rồi — còn ')
-          && /còn \d+ (giờ( \d+ phút)?|phút) nữa mới khấn lại được nhé\.$/.test(lastTextG()), lastTextG());
+        check('GameBot production: gọi lại ngay (trong cooldown 10 phút) -> từ chối mềm 1 dòng còn X phút',
+          againG === 200 && lastTextG().startsWith('Bạn vừa thắp hương rồi — còn ')
+          && /còn \d+ phút nữa mới khấn lại được nhé\.$/.test(lastTextG()), lastTextG());
         const okQ = await sendUpdG(updG('/xinque', 777112), secretG);
         check('GameBot production: /xinque qua webhook thật -> 200 + mock API nhận quẻ',
           okQ === 200 && lastTextG().includes('quẻ của con hôm nay'), lastTextG().slice(0, 80));
         const againQ = await sendUpdG(updG('/xinque', 777112), secretG);
-        check('GameBot production: rút quẻ lần 2 cùng ngày -> từ chối 1 dòng kèm thời gian còn lại tới 00:00 VN',
-          againQ === 200 && lastTextG().startsWith('Hôm nay bạn đã rút quẻ rồi — còn ')
-          && /còn \d+ (giờ( \d+ phút)?|phút) nữa mới rút lại được nhé\.$/.test(lastTextG()), lastTextG());
+        check('GameBot production: rút quẻ lại ngay (trong cooldown 10 phút) -> từ chối mềm 1 dòng còn X phút',
+          againQ === 200 && lastTextG().startsWith('Bạn vừa rút quẻ rồi — còn ')
+          && /còn \d+ phút nữa mới rút lại được nhé\.$/.test(lastTextG()), lastTextG());
         // --- Shutdown sảnh 3D (serverG chạy với HALL_OPEN=0): trang
         // thông báo thay client, chặn join phòng hall, /health + webhook
         // bot vẫn sống ---

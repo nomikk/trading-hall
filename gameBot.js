@@ -7,8 +7,9 @@
 // HALL_TEST_TG=1 cho test). Thiếu -> module nằm im, server chạy bình
 // thường (xem gameBotEnabled + index.js).
 //
-// THẮP HƯƠNG + XIN QUẺ (mỗi tính năng 1 lượt/ngày theo ngày VN,
-// ĐỘC LẬP nhau — khấn rồi vẫn rút quẻ được và ngược lại):
+// THẮP HƯƠNG + XIN QUẺ (mỗi tính năng COOLDOWN 10 PHÚT theo từng
+// user, ĐỘC LẬP nhau — khấn rồi vẫn rút quẻ được và ngược lại; KHÔNG
+// còn giới hạn 1 lần/ngày — Diego chốt 15/12/2026):
 //  - PHẠM VI CHAT DUY NHẤT (Diego chốt 14/12/2026, thay hướng "mọi
 //    nơi" trước đó): lệnh game CHỈ thực thi trong chat
 //    -1002199771359 (nhóm của Diego). Chat khác (kể cả DM và group
@@ -27,15 +28,18 @@
 //    qua bộ lọc tên nhẹ (bị chặn thì rơi về 'khach<id>' như luồng bot
 //    đăng ký), password_hash là hash ngẫu nhiên không dùng được (mẫu
 //    dòng bóng của admin). Tài khoản đã tồn tại giữ nguyên.
-//  - Luật 1 lần/ngày (ngày VN, mỗi tính năng sổ RIÊNG): khấn tra
-//    incense_logs (dùng CHUNG bảng với sảnh để streak thống nhất),
-//    rút quẻ tra fortune_logs. Đã dùng lượt hôm nay -> trả lời 1 dòng
-//    ngắn kèm thời gian còn lại tới 00:00 VN tiếp theo, KHÔNG in lại
-//    nội dung. Chưa dùng -> roll NGAY lúc đó theo
-//    TỈ LỆ CỐ ĐỊNH 10% hiếm / 90% thường (không dùng đường cong PnL
-//    — đường cong chỉ còn trong SẢNH 3D), KHÔNG dùng cơ chế
-//    pending-roll của sảnh — vì chỉ có 1 lượt/ngày nên không thể câu
-//    roll lại bằng cách mở/đóng.
+//  - Luật cooldown 10 phút (mỗi tính năng sổ RIÊNG, theo từng user):
+//    khấn tra incense_logs (dùng CHUNG bảng với sảnh để streak thống
+//    nhất), rút quẻ tra fortune_logs. Lần dùng gần nhất trong vòng
+//    10 phút -> trả lời 1 dòng ngắn kèm số phút còn lại (làm tròn
+//    lên, không bao giờ 0), KHÔNG in lại nội dung. Hết 10 phút ->
+//    dùng lại được, KHÔNG còn giới hạn 1 lần/ngày hay reset 00:00
+//    VN (Diego chốt 15/12/2026). Log ghi TRƯỚC khi gửi nên lần dùng
+//    gần nhất sống qua restart (log nằm trong Neon DB). Roll NGAY
+//    lúc đó theo TỈ LỆ CỐ ĐỊNH 10% hiếm / 90% thường (không dùng
+//    đường cong PnL — đường cong chỉ còn trong SẢNH 3D), KHÔNG dùng
+//    cơ chế pending-roll của sảnh — vì chỉ có cooldown 10 phút nên
+//    không thể câu roll lại bằng cách mở/đóng.
 //  - Tin trả lời (reply vào tin kích hoạt, parse_mode HTML — CHỨNG
 //    THỰC nội dung): mention link tg://user?id=<id> + nội dung LUÔN
 //    lấy từ danh sách server (PRAYER_* / FORTUNE_* nguyên văn), không
@@ -50,17 +54,36 @@ const { hashPassword } = require('./accounts');
 const nameFilter = require('./nameFilter');
 const { PRAYER_COMMON, PRAYER_RARE } = require('./prayerMath');
 const { drawFortune, FORTUNE_RARE_RATE } = require('./fortuneMath');
-const { dayKeyVN, fmtTimeUntilNextDayVN } = require('./welfare');
 const { escHtml } = require('./telegramBot');
 
-// Đã dùng lượt hôm nay -> trả 1 dòng ngắn, kèm thời gian còn lại tới
-// 00:00 VN tiếp theo (lúc được dùng lại). Vẫn là reply vào tin kích
-// hoạt như trước, không in lại nội dung, không trừ thêm lượt.
-function alreadyThaphuongText(nowMs) {
-  return `Hôm nay bạn đã thắp hương rồi — còn ${fmtTimeUntilNextDayVN(nowMs)} nữa mới khấn lại được nhé.`;
+// Cooldown 10 phút mỗi lệnh, theo từng user (Diego chốt 15/12/2026,
+// thay giới hạn 1 lần/ngày). Lần dùng gần nhất lấy từ chính log DB
+// (incense_logs / fortune_logs) nên sống qua restart.
+// Số phút còn lại, làm tròn LÊN, không bao giờ 0, tối đa 10 (phòng
+// log ghi giờ tương lai do lệch đồng hồ).
+const BOT_COOLDOWN_MS = 10 * 60 * 1000;
+function fmtCooldownMinutes(remainingMs) {
+  return Math.max(1, Math.min(10, Math.ceil(remainingMs / 60000)));
 }
-function alreadyXinqueText(nowMs) {
-  return `Hôm nay bạn đã rút quẻ rồi — còn ${fmtTimeUntilNextDayVN(nowMs)} nữa mới rút lại được nhé.`;
+// Đang cooldown -> trả 1 dòng ngắn, cùng giọng với câu "đã dùng rồi"
+// trước đây, báo số phút còn lại. Vẫn là reply vào tin kích hoạt
+// như trước, không in lại nội dung, không trừ thêm lượt.
+function cooldownThaphuongText(remainingMs) {
+  return `Bạn vừa thắp hương rồi — còn ${fmtCooldownMinutes(remainingMs)} phút nữa mới khấn lại được nhé.`;
+}
+function cooldownXinqueText(remainingMs) {
+  return `Bạn vừa rút quẻ rồi — còn ${fmtCooldownMinutes(remainingMs)} phút nữa mới rút lại được nhé.`;
+}
+// Lần dùng gần nhất (ms) của tài khoản trong log, 0 nếu chưa từng dùng.
+function lastUsedTs(logs, accountId) {
+  let last = 0;
+  for (const l of logs) {
+    if (Number(l.account_id) === accountId) {
+      const ts = Number(l.ts) || 0;
+      if (ts > last) last = ts;
+    }
+  }
+  return last;
 }
 // Chat DUY NHẤT được thực thi lệnh game (Diego chốt 14/12/2026).
 const GAME_CHAT_ID = -1002199771359;
@@ -83,8 +106,8 @@ function rollBotPrayer(rng) {
 // ngắn gọn. Chỉ còn /thaphuong + /xinque — /start và /help đã bỏ
 // hẳn (Diego chốt 14/12/2026), bot không trả lời hai lệnh này nữa.
 const BOT_COMMANDS = [
-  { command: 'thaphuong', description: 'Dâng hương nhận lời khấn (1 lần/ngày)' },
-  { command: 'xinque', description: 'Rút một quẻ Kinh Dịch (1 lần/ngày)' },
+  { command: 'thaphuong', description: 'Dâng hương nhận lời khấn (mỗi 10 phút)' },
+  { command: 'xinque', description: 'Rút một quẻ Kinh Dịch (mỗi 10 phút)' },
 ];
 
 // Nhận diện lệnh bot game (/thaphuong | /xinque) — hàm thuần để test
@@ -290,21 +313,19 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     return { account: acc, created: true };
   }
 
-  // ---- Thắp hương: 1 lượt/ngày VN, roll ngay (tỉ lệ CỐ ĐỊNH 10%),
-  // ghi log, trả nội dung ----
+  // ---- Thắp hương: cooldown 10 phút mỗi user, roll ngay (tỉ lệ CỐ
+  // ĐỊNH 10%), ghi log, trả nội dung ----
   async function handleThaphuong(from, chat, messageId) {
     const nowMs = now();
     const { account } = await ensureAccount(from);
-    const todayKey = dayKeyVN(new Date(nowMs));
     const logs = await db.listIncenseLogs();
-    const already = logs.some((l) =>
-      Number(l.account_id) === account.id && dayKeyVN(new Date(l.ts)) === todayKey);
-    if (already) {
-      await sendMessage(chat.id, alreadyThaphuongText(nowMs), { replyTo: messageId });
+    const remainingMs = BOT_COOLDOWN_MS - (nowMs - lastUsedTs(logs, account.id));
+    if (remainingMs > 0) {
+      await sendMessage(chat.id, cooldownThaphuongText(remainingMs), { replyTo: messageId });
       return { handled: true, already: true, rare: false, accountId: account.id };
     }
     const { prayer, rare } = rollBotPrayer(rand);
-    // Ghi điểm danh TRƯỚC khi gửi (log là nguồn sự thật của luật 1 lần/ngày).
+    // Ghi điểm danh TRƯỚC khi gửi (log là nguồn sự thật của luật cooldown 10 phút).
     await db.addIncenseLog(account.id, nowMs);
     const displayName = account.display_name || from.first_name || 'bạn';
     const mention = `<a href="tg://user?id=${from.id}">${escHtml(displayName)}</a>`;
@@ -315,21 +336,19 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     return { handled: true, already: false, rare, prayer, accountId: account.id };
   }
 
-  // ---- Xin quẻ: 1 lượt/ngày VN, ĐỘC LẬP với lượt thắp hương
+  // ---- Xin quẻ: cooldown 10 phút mỗi user, ĐỘC LẬP với thắp hương
   // (sổ fortune_logs riêng), roll ngay, ghi log, trả nội dung ----
   async function handleXinque(from, chat, messageId) {
     const nowMs = now();
     const { account } = await ensureAccount(from);
-    const todayKey = dayKeyVN(new Date(nowMs));
     const logs = await db.listFortuneLogs();
-    const already = logs.some((l) =>
-      Number(l.account_id) === account.id && dayKeyVN(new Date(l.ts)) === todayKey);
-    if (already) {
-      await sendMessage(chat.id, alreadyXinqueText(nowMs), { replyTo: messageId });
+    const remainingMs = BOT_COOLDOWN_MS - (nowMs - lastUsedTs(logs, account.id));
+    if (remainingMs > 0) {
+      await sendMessage(chat.id, cooldownXinqueText(remainingMs), { replyTo: messageId });
       return { handled: true, already: true, tier: null, accountId: account.id };
     }
     const fortune = drawFortune(rand);
-    // Ghi log TRƯỚC khi gửi (log là nguồn sự thật của luật 1 lần/ngày).
+    // Ghi log TRƯỚC khi gửi (log là nguồn sự thật của luật cooldown 10 phút).
     await db.addFortuneLog(account.id, nowMs);
     const displayName = account.display_name || from.first_name || 'bạn';
     const mention = `<a href="tg://user?id=${from.id}">${escHtml(displayName)}</a>`;
@@ -400,6 +419,6 @@ function gameBotEnabled() {
 module.exports = {
   createGameBot, gameBotEnabled, isThaphuongTrigger, isXinqueTrigger,
   isBotCommandTrigger, rollBotPrayer,
-  BOT_RARE_RATE, BOT_COMMANDS, GAME_CHAT_ID, REDIRECT_TEXT,
-  alreadyThaphuongText, alreadyXinqueText, cleanGameDisplayName,
+  BOT_RARE_RATE, BOT_COMMANDS, BOT_COOLDOWN_MS, GAME_CHAT_ID, REDIRECT_TEXT,
+  cooldownThaphuongText, cooldownXinqueText, fmtCooldownMinutes, cleanGameDisplayName,
 };
