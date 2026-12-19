@@ -62,14 +62,12 @@ const { drawFortune, FORTUNE_RARE_RATE } = require('./fortuneMath');
 const { escHtml } = require('./telegramBot');
 
 // Cooldown mỗi lệnh, theo từng user: thắp hương 10 phút (Diego chốt
-// 15/12/2026, thay giới hạn 1 lần/ngày); xin quẻ 24 GIỜ rolling tính
-// từ lần rút gần nhất, và chỉ rút trong khung 00:00–19:30 giờ VN
-// (Diego chốt 18/12/2026). Lần dùng gần nhất lấy từ chính log DB
-// (incense_logs / fortune_logs) nên sống qua restart.
-// Số phút còn lại, làm tròn LÊN, không bao giờ 0, tối đa 10 (phòng
-// log ghi giờ tương lai do lệch đồng hồ).
+// 15/12/2026, thay giới hạn 1 lần/ngày); xin quẻ 1 LẦN/NGÀY theo ngày
+// lịch VN, chỉ rút trong khung 00:00–19:30 giờ VN (Diego chốt
+// 19/12/2026, thay cooldown 24 giờ rolling 18/12/2026). Lần dùng gần
+// nhất lấy từ chính log DB (incense_logs / fortune_logs) nên sống qua
+// restart.
 const BOT_COOLDOWN_MS = 10 * 60 * 1000;
-const BOT_XINQUE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 function fmtCooldownMinutes(remainingMs) {
   return Math.max(1, Math.min(10, Math.ceil(remainingMs / 60000)));
 }
@@ -82,23 +80,19 @@ function minutesOfDayVN(tsMs) {
   const intoDay = (((tsMs + VN_OFFSET_MS) % DAY_MS) + DAY_MS) % DAY_MS;
   return Math.floor(intoDay / 60000);
 }
+// Số ngày lịch VN chứa mốc ms — hai mốc cùng ngày VN thì bằng nhau;
+// ranh giới ngày là 00:00 VN (cùng cách tính với dayKeyVN ở welfare.js).
+function vnDayKey(tsMs) {
+  return Math.floor((tsMs + VN_OFFSET_MS) / DAY_MS);
+}
 const XINQUE_END_MINUTES_VN = 19 * 60 + 30;
 function isXinqueHours(tsMs) {
   return minutesOfDayVN(tsMs) < XINQUE_END_MINUTES_VN;
 }
-// Thời gian còn lại của cooldown xin quẻ, dạng "X giờ Y phút" (dưới
-// 1 giờ chỉ "Y phút"); làm tròn LÊN theo phút, không bao giờ 0,
-// tối đa 24 giờ.
-function fmtCooldownXinque(remainingMs) {
-  const totalMin = Math.max(1, Math.min(24 * 60, Math.ceil(remainingMs / 60000)));
-  const h = Math.floor(totalMin / 60);
-  const m = totalMin % 60;
-  if (h === 0) return `${m} phút`;
-  if (m === 0) return `${h} giờ`;
-  return `${h} giờ ${m} phút`;
-}
-// Sau 19:30 VN: xin quẻ chỉ nhận đúng 1 dòng này (Diego chốt
-// 18/12/2026, nguyên văn), không rút, không ghi log.
+// Sau 19:30 VN, và mọi lần xin quẻ sau lần đầu trong ngày: chỉ nhận
+// đúng 1 dòng này (Diego chốt 18/12/2026, nguyên văn; 19/12/2026 chốt
+// dùng chung cho cả lần 2 trong ngày, không câu riêng), không rút,
+// không ghi log.
 const XINQUE_AFTER_HOURS_TEXT = 'giờ xin quẻ gì nữa để mai luôn đi con';
 // Đang cooldown thắp hương -> 1 dòng ngắn giọng đùa (Diego chốt
 // 18/12/2026): khói nghi ngút, xin cho "ta" thở, báo số phút còn lại
@@ -106,9 +100,6 @@ const XINQUE_AFTER_HOURS_TEXT = 'giờ xin quẻ gì nữa để mai luôn đi c
 // kích hoạt như trước, không in lại nội dung, không trừ thêm lượt.
 function cooldownThaphuongText(remainingMs) {
   return `Khói nghi ngút lắm rồi cho ta thở với, ${fmtCooldownMinutes(remainingMs)}p nữa thắp nhang lại nhé.`;
-}
-function cooldownXinqueText(remainingMs) {
-  return `Bạn vừa rút quẻ rồi — còn ${fmtCooldownXinque(remainingMs)} nữa mới rút lại được nhé.`;
 }
 // Lần dùng gần nhất (ms) của tài khoản trong log, 0 nếu chưa từng dùng.
 function lastUsedTs(logs, accountId) {
@@ -120,6 +111,13 @@ function lastUsedTs(logs, accountId) {
     }
   }
   return last;
+}
+// Tài khoản đã rút quẻ trong ngày VN chứa nowMs chưa (dựa trên log
+// gần nhất — log cũ từ thời cooldown 24 giờ vẫn tính đúng vì chỉ so
+// ngày lịch VN).
+function drewXinqueToday(logs, accountId, nowMs) {
+  const last = lastUsedTs(logs, accountId);
+  return last > 0 && vnDayKey(last) === vnDayKey(nowMs);
 }
 // Chat DUY NHẤT được thực thi lệnh game (Diego chốt 14/12/2026).
 const GAME_CHAT_ID = -1002199771359;
@@ -143,7 +141,7 @@ function rollBotPrayer(rng) {
 // hẳn (Diego chốt 14/12/2026), bot không trả lời hai lệnh này nữa.
 const BOT_COMMANDS = [
   { command: 'thaphuong', description: 'Dâng hương nhận lời khấn (mỗi 10 phút)' },
-  { command: 'xinque', description: 'Rút một quẻ Kinh Dịch (mỗi 24 giờ, trước 19h30)' },
+  { command: 'xinque', description: 'Rút một quẻ Kinh Dịch (mỗi ngày 1 quẻ, trước 19h30)' },
 ];
 
 // Nhận diện lệnh bot game (/thaphuong | /xinque) — hàm thuần để test
@@ -372,25 +370,24 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     return { handled: true, already: false, rare, prayer, accountId: account.id };
   }
 
-  // ---- Xin quẻ: cooldown 24 GIỜ mỗi user, ĐỘC LẬP với thắp hương
-  // (sổ fortune_logs riêng), chỉ trong khung 00:00–19:30 giờ VN;
-  // sau 19:30 chỉ trả 1 dòng "để mai", không rút, không ghi log.
-  // Trong khung giờ: roll ngay, ghi log, trả nội dung ----
+  // ---- Xin quẻ: 1 LẦN/NGÀY mỗi user theo ngày lịch VN, ĐỘC LẬP với
+  // thắp hương (sổ fortune_logs riêng), chỉ rút trong khung
+  // 00:00–19:30 giờ VN (Diego chốt 19/12/2026, thay cooldown 24 giờ
+  // rolling). Đã rút hôm nay, hoặc sau 19:30, đều chỉ trả 1 dòng
+  // "để mai", không rút, không ghi log. Tra cứu account không tạo
+  // mới để lượt xin sau 19:30 không tạo tài khoản (như cũ) ----
   async function handleXinque(from, chat, messageId) {
     const nowMs = now();
-    if (!isXinqueHours(nowMs)) {
+    const existing = await db.getAccountByTgId(from.id);
+    const logs = await db.listFortuneLogs();
+    const drewToday = existing ? drewXinqueToday(logs, existing.id, nowMs) : false;
+    if (drewToday || !isXinqueHours(nowMs)) {
       await sendMessage(chat.id, XINQUE_AFTER_HOURS_TEXT, { replyTo: messageId });
-      return { handled: true, already: true, afterHours: true };
+      return { handled: true, already: true, drewToday, afterHours: !isXinqueHours(nowMs) };
     }
     const { account } = await ensureAccount(from);
-    const logs = await db.listFortuneLogs();
-    const remainingMs = BOT_XINQUE_COOLDOWN_MS - (nowMs - lastUsedTs(logs, account.id));
-    if (remainingMs > 0) {
-      await sendMessage(chat.id, cooldownXinqueText(remainingMs), { replyTo: messageId });
-      return { handled: true, already: true, tier: null, accountId: account.id };
-    }
     const fortune = drawFortune(rand);
-    // Ghi log TRƯỚC khi gửi (log là nguồn sự thật của luật cooldown 24 giờ).
+    // Ghi log TRƯỚC khi gửi (log là nguồn sự thật của luật 1 lần/ngày).
     await db.addFortuneLog(account.id, nowMs);
     const displayName = account.display_name || from.first_name || 'bạn';
     const mention = `<a href="tg://user?id=${from.id}">${escHtml(displayName)}</a>`;
@@ -461,8 +458,8 @@ function gameBotEnabled() {
 module.exports = {
   createGameBot, gameBotEnabled, isThaphuongTrigger, isXinqueTrigger,
   isBotCommandTrigger, rollBotPrayer,
-  BOT_RARE_RATE, BOT_COMMANDS, BOT_COOLDOWN_MS, BOT_XINQUE_COOLDOWN_MS,
+  BOT_RARE_RATE, BOT_COMMANDS, BOT_COOLDOWN_MS,
   GAME_CHAT_ID, REDIRECT_TEXT, XINQUE_AFTER_HOURS_TEXT,
-  cooldownThaphuongText, cooldownXinqueText, fmtCooldownMinutes,
-  fmtCooldownXinque, isXinqueHours, minutesOfDayVN, cleanGameDisplayName,
+  cooldownThaphuongText, fmtCooldownMinutes,
+  isXinqueHours, minutesOfDayVN, vnDayKey, drewXinqueToday, cleanGameDisplayName,
 };
