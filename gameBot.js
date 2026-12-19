@@ -1,5 +1,5 @@
-// Bot game Telegram MỚI — THẮP HƯƠNG + XIN QUẺ (Diego chốt
-// 14/12/2026). Bot RIÊNG, webhook RIÊNG (POST /telegram/game/webhook),
+// Bot game Telegram MỚI — KHẤN + THẮP HƯƠNG (ẢNH) + XIN QUẺ (Diego chốt
+// 14/12/2026; /khan + ảnh thắp hương chốt 19/12/2026). Bot RIÊNG, webhook RIÊNG (POST /telegram/game/webhook),
 // KHÔNG dùng chung bot cảnh báo @Muse_xau_btc_bot và KHÔNG đụng đường
 // long-poll/rep phân tích của bot đó.
 //
@@ -7,20 +7,22 @@
 // HALL_TEST_TG=1 cho test). Thiếu -> module nằm im, server chạy bình
 // thường (xem gameBotEnabled + index.js).
 //
-// THẮP HƯƠNG (COOLDOWN 10 PHÚT) + XIN QUẺ (COOLDOWN 24 GIỜ, chỉ
-// trong khung 00:00–19:30 giờ VN — Diego chốt 18/12/2026), theo từng
-// user, ĐỘC LẬP nhau — khấn rồi vẫn rút quẻ được và ngược lại; KHÔNG
-// còn giới hạn 1 lần/ngày cho thắp hương:
+// KHẤN (/khan, COOLDOWN 10 PHÚT) + THẮP HƯƠNG (/thaphuong, ẢNH NGẪU
+// NHIÊN, COOLDOWN 30 PHÚT) + XIN QUẺ (1 LẦN/NGÀY, chỉ trong khung
+// 00:00–19:30 giờ VN — Diego chốt 19/12/2026), theo từng user, ĐỘC
+// LẬP nhau — khấn rồi vẫn thắp hương/rút quẻ được và ngược lại;
+// /khan nhận vai khấn chữ của /thaphuong cũ, /thaphuong chuyển sang
+// trả ảnh (Diego chốt 19/12/2026):
 //  - PHẠM VI CHAT DUY NHẤT (Diego chốt 14/12/2026, thay hướng "mọi
 //    nơi" trước đó): lệnh game CHỈ thực thi trong chat
 //    -1002199771359 (nhóm của Diego). Chat khác (kể cả DM và group
 //    "test bot" -1005652834444) -> chỉ trả 1 dòng hướng về nhóm,
 //    KHÔNG tạo tài khoản, KHÔNG ghi log. Menu "/" cũng chỉ đăng ký
 //    theo scope chat đó (setMyCommands scope chat).
-//  - Kích hoạt: (a) lệnh /thaphuong | /xinque (kèm @tênbot) trong
-//    nhóm hoặc DM; (b) tin nhắn bắt đầu bằng @tênbot rồi tới chữ
-//    "thaphuong" | "xinque"; (c) trong DM, tin chỉ có chữ
-//    "thaphuong" | "xinque". Không phân biệt hoa/thường. Tin từ tài
+//  - Kích hoạt: (a) lệnh /khan | /thaphuong | /xinque (kèm @tênbot)
+//    trong nhóm hoặc DM; (b) tin nhắn bắt đầu bằng @tênbot rồi tới chữ
+//    "khan" | "thaphuong" | "xinque"; (c) trong DM, tin chỉ có chữ
+//    "khan" | "thaphuong" | "xinque". Không phân biệt hoa/thường. Tin từ tài
 //    khoản bot khác và tin không khớp mẫu bị bỏ qua im lặng.
 //    /start và /help KHÔNG còn là lệnh — bị bỏ qua im lặng như tin
 //    thường (Diego chốt 14/12/2026).
@@ -30,46 +32,58 @@
 //    đăng ký), password_hash là hash ngẫu nhiên không dùng được (mẫu
 //    dòng bóng của admin). Tài khoản đã tồn tại giữ nguyên.
 //  - Luật cooldown (mỗi tính năng sổ RIÊNG, theo từng user): khấn
-//    tra incense_logs (dùng CHUNG bảng với sảnh để streak thống
-//    nhất), rút quẻ tra fortune_logs. Thắp hương: lần dùng gần nhất
-//    trong vòng 10 phút -> trả lời 1 dòng ngắn kèm số phút còn lại
-//    (làm tròn lên, không bao giờ 0), KHÔNG in lại nội dung; hết
-//    10 phút -> dùng lại được, KHÔNG còn giới hạn 1 lần/ngày hay
-//    reset 00:00 VN (Diego chốt 15/12/2026). Xin quẻ: cooldown 24
-//    GIỜ rolling tính từ lần rút gần nhất (Diego chốt 18/12/2026),
-//    và CHỈ rút được trong khung 00:00–19:30 giờ VN — sau 19:30 thì
-//    bot chỉ trả 1 dòng "giờ xin quẻ gì nữa để mai luôn đi con",
-//    KHÔNG rút, KHÔNG ghi log. Đang cooldown (trong khung giờ) thì
-//    trả 1 dòng ngắn kèm thời gian còn lại dạng giờ+phút. Log ghi
-//    TRƯỚC khi gửi nên lần dùng gần nhất sống qua restart (log nằm
-//    trong Neon DB). Roll NGAY lúc đó theo TỈ LỆ CỐ ĐỊNH 10% hiếm /
-//    90% thường (không dùng đường cong PnL — đường cong chỉ còn
-//    trong SẢNH 3D), KHÔNG dùng cơ chế pending-roll của sảnh.
+//    (/khan) tra incense_logs (dùng CHUNG bảng với sảnh để streak
+//    thống nhất); thắp hương ảnh (/thaphuong) tra incense_photo_logs
+//    RIÊNG (không lẫn incense_logs, không động streak); rút quẻ tra
+//    fortune_logs. Khấn: lần dùng gần nhất trong vòng 10 phút ->
+//    trả 1 dòng "đợi Ta hiểu xem con đang xin cái gì đã, rồi hẵng
+//    khấn tiếp, quay lại sau X phút nhé." (Diego chốt 19/12/2026,
+//    nguyên văn); hết 10 phút -> dùng lại được, KHÔNG còn giới hạn
+//    1 lần/ngày hay reset 00:00 VN. Thắp hương ảnh: lần dùng gần
+//    nhất trong vòng 30 phút -> trả 1 dòng "Khói nghi ngút lắm rồi
+//    cho ta thở với, Xp nữa thắp nhang lại nhé." (câu cũ, tối đa
+//    30p); hết 30 phút -> xem ảnh tiếp được. Xin quẻ: 1 lần/ngày
+//    theo ngày lịch VN, và CHỈ rút được trong khung 00:00–19:30 giờ
+//    VN — sau 19:30 thì bot chỉ trả 1 dòng "giờ xin quẻ gì nữa để
+//    mai luôn đi con", KHÔNG rút, KHÔNG ghi log; lần 2 trong ngày
+//    cũng trả đúng 1 dòng đó. Log ghi TRƯỚC khi gửi nên lần dùng gần
+//    nhất sống qua restart (log nằm trong Neon DB). Roll NGAY lúc đó
+//    theo TỈ LỆ CỐ ĐỊNH 10% hiếm / 90% thường (không dùng đường cong
+//    PnL — đường cong chỉ còn trong SẢNH 3D), KHÔNG dùng cơ chế
+//    pending-roll của sảnh. Ảnh thắp hương bốc ngẫu nhiên trong 30
+//    ảnh assets/incense (đã resize 1280px/JPEG q82).
 //  - Tin trả lời (reply vào tin kích hoạt, parse_mode HTML — CHỨNG
 //    THỰC nội dung): mention link tg://user?id=<id> + nội dung LUÔN
 //    lấy từ danh sách server (PRAYER_* / FORTUNE_* nguyên văn), không
 //    bao giờ lấy từ nội dung người dùng gõ. Khấn thường:
 //    `<mention> đã khấn: "xxx"`; khấn hiếm: cùng dòng mở đầu, câu
 //    khấn in đậm <b> trong khối <blockquote> + dòng "🔥 Lời khấn
-//    hiếm". Quẻ thường: `<mention> quẻ của con hôm nay: "Tên quẻ" —
-//    lời giải`; quẻ Cát: cùng dòng mở đầu, quẻ in đậm <b> trong khối
-//    <blockquote> + dòng "🍀 Quẻ Cát".
+//    hiếm". Thắp hương: CHỈ 1 ảnh ngẫu nhiên, không caption, reply
+//    vào tin kích hoạt. Quẻ thường: `<mention> quẻ của con hôm nay:
+//    "Tên quẻ" — lời giải`; quẻ Cát: cùng dòng mở đầu, quẻ in đậm
+//    <b> trong khối <blockquote> + dòng "🍀 Quẻ Cát".
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { hashPassword } = require('./accounts');
 const nameFilter = require('./nameFilter');
 const { PRAYER_COMMON, PRAYER_RARE } = require('./prayerMath');
 const { drawFortune, FORTUNE_RARE_RATE } = require('./fortuneMath');
 const { escHtml } = require('./telegramBot');
 
-// Cooldown mỗi lệnh, theo từng user: thắp hương 10 phút (Diego chốt
-// 15/12/2026, thay giới hạn 1 lần/ngày); xin quẻ 1 LẦN/NGÀY theo ngày
-// lịch VN, chỉ rút trong khung 00:00–19:30 giờ VN (Diego chốt
-// 19/12/2026, thay cooldown 24 giờ rolling 18/12/2026). Lần dùng gần
-// nhất lấy từ chính log DB (incense_logs / fortune_logs) nên sống qua
-// restart.
-const BOT_COOLDOWN_MS = 10 * 60 * 1000;
-function fmtCooldownMinutes(remainingMs) {
-  return Math.max(1, Math.min(10, Math.ceil(remainingMs / 60000)));
+// Cooldown mỗi lệnh, theo từng user: khấn (/khan) 10 phút, thắp hương
+// ảnh (/thaphuong) 30 phút (Diego chốt 19/12/2026 — /khan nhận vai
+// khấn chữ của /thaphuong cũ, /thaphuong chuyển sang trả ảnh ngẫu
+// nhiên); xin quẻ 1 LẦN/NGÀY theo ngày lịch VN, chỉ rút trong khung
+// 00:00–19:30 giờ VN (Diego chốt 19/12/2026). Lần dùng gần nhất lấy
+// từ chính log DB (incense_logs / incense_photo_logs / fortune_logs)
+// nên sống qua restart.
+const BOT_KHAN_COOLDOWN_MS = 10 * 60 * 1000;
+const BOT_THAPHUONG_COOLDOWN_MS = 30 * 60 * 1000;
+// Số phút còn lại, làm tròn LÊN, không bao giờ 0, tối đa maxMin
+// (mặc định 10 — phòng log ghi giờ tương lai do lệch đồng hồ).
+function fmtCooldownMinutes(remainingMs, maxMin = 10) {
+  return Math.max(1, Math.min(maxMin, Math.ceil(remainingMs / 60000)));
 }
 // Số phút trong ngày theo giờ VN (VN = UTC+7 cố định, không DST —
 // cùng cách tính ranh giới ngày với welfare.js). Khung xin quẻ:
@@ -99,7 +113,13 @@ const XINQUE_AFTER_HOURS_TEXT = 'giờ xin quẻ gì nữa để mai luôn đi c
 // (dạng "10p", làm tròn lên, không bao giờ 0). Vẫn là reply vào tin
 // kích hoạt như trước, không in lại nội dung, không trừ thêm lượt.
 function cooldownThaphuongText(remainingMs) {
-  return `Khói nghi ngút lắm rồi cho ta thở với, ${fmtCooldownMinutes(remainingMs)}p nữa thắp nhang lại nhé.`;
+  return `Khói nghi ngút lắm rồi cho ta thở với, ${fmtCooldownMinutes(remainingMs, 30)}p nữa thắp nhang lại nhé.`;
+}
+// Đang cooldown khấn (/khan) -> 1 dòng giọng Thần Tài (Diego chốt
+// 19/12/2026, nguyên văn): "đợi Ta hiểu..." + số phút còn lại
+// (dạng "10 phút", làm tròn lên, không bao giờ 0).
+function cooldownKhanText(remainingMs) {
+  return `đợi Ta hiểu xem con đang xin cái gì đã, rồi hẵng khấn tiếp, quay lại sau ${fmtCooldownMinutes(remainingMs)} phút nhé.`;
 }
 // Lần dùng gần nhất (ms) của tài khoản trong log, 0 nếu chưa từng dùng.
 function lastUsedTs(logs, accountId) {
@@ -137,14 +157,15 @@ function rollBotPrayer(rng) {
 
 // Menu lệnh gõ "/" của bot (Diego chốt 14/12/2026): đăng ký qua
 // setMyCommands cùng lúc với setWebhook lúc boot. Mô tả tiếng Việt,
-// ngắn gọn. Chỉ còn /thaphuong + /xinque — /start và /help đã bỏ
+// ngắn gọn. Chỉ còn /khan + /thaphuong + /xinque — /start và /help đã bỏ
 // hẳn (Diego chốt 14/12/2026), bot không trả lời hai lệnh này nữa.
 const BOT_COMMANDS = [
-  { command: 'thaphuong', description: 'Dâng hương nhận lời khấn (mỗi 10 phút)' },
+  { command: 'khan', description: 'Khấn một lời cầu (mỗi 10 phút)' },
+  { command: 'thaphuong', description: 'Thắp hương, xem ảnh nhang khói (mỗi 30 phút)' },
   { command: 'xinque', description: 'Rút một quẻ Kinh Dịch (mỗi ngày 1 quẻ, trước 19h30)' },
 ];
 
-// Nhận diện lệnh bot game (/thaphuong | /xinque) — hàm thuần để test
+// Nhận diện lệnh bot game (/khan | /thaphuong | /xinque) — hàm thuần để test
 // offline. botUsername: tên bot đã biết (qua getMe lúc start); null ->
 // dạng mention @tênbot không khớp (an toàn: không trả lời nhầm tin
 // nhắc bot khác), hai dạng còn lại vẫn chạy.
@@ -165,6 +186,9 @@ function isBotCommandTrigger(text, chatType, botUsername, command) {
   // DM, tin chỉ có đúng tên lệnh.
   return chatType === 'private' && t.toLowerCase() === command;
 }
+function isKhanTrigger(text, chatType, botUsername) {
+  return isBotCommandTrigger(text, chatType, botUsername, 'khan');
+}
 function isThaphuongTrigger(text, chatType, botUsername) {
   return isBotCommandTrigger(text, chatType, botUsername, 'thaphuong');
 }
@@ -183,7 +207,7 @@ function cleanGameDisplayName(raw) {
   return name;
 }
 
-function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBaseUrl, botUsername, nowFn, rng, sleepFn }) {
+function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBaseUrl, botUsername, nowFn, rng, sleepFn, incenseDir }) {
   const api = (apiBase || 'https://api.telegram.org').replace(/\/+$/, '');
   const base = (publicBaseUrl || 'https://trading-hall.onrender.com').replace(/\/+$/, '');
   const now = typeof nowFn === 'function' ? nowFn : () => Date.now();
@@ -191,6 +215,19 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
   const sleep = typeof sleepFn === 'function' ? sleepFn : (ms) => new Promise((r) => setTimeout(r, ms));
   let secret = null;
   let username = botUsername || null;
+  // Ảnh nhang khói cho /thaphuong: đọc 1 lần lúc tạo bot từ thư mục
+  // assets/incense trong repo (30 ảnh đã resize sẵn 1280px/JPEG q82 —
+  // Diego chốt 19/12/2026). incenseDir cho phép test trỏ sang thư
+  // mục khác (kể cả thư mục rỗng để kiểm tra fallback).
+  const incensePhotos = (() => {
+    try {
+      const dir = incenseDir || path.join(__dirname, 'assets', 'incense');
+      return fs.readdirSync(dir)
+        .filter((f) => /\.jpe?g$/i.test(f))
+        .sort()
+        .map((f) => ({ name: f, path: path.join(dir, f) }));
+    } catch { return []; }
+  })();
 
   async function tgCall(method, payload) {
     const res = await fetch(`${api}/bot${token}/${method}`, {
@@ -214,6 +251,22 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     if (opts.html) payload.parse_mode = 'HTML';
     if (opts.replyTo) payload.reply_to_message_id = opts.replyTo;
     return tgCall('sendMessage', payload);
+  }
+
+  // Gửi ảnh qua Telegram sendPhoto (multipart — tgCall JSON không gửi
+  // được file). Dùng FormData/Blob có sẵn từ Node 18+.
+  async function sendPhoto(chatId, filePath, opts = {}) {
+    const form = new FormData();
+    form.append('chat_id', String(chatId));
+    const buf = await fs.promises.readFile(filePath);
+    form.append('photo', new Blob([buf], { type: 'image/jpeg' }), path.basename(filePath));
+    if (opts.replyTo) form.append('reply_to_message_id', String(opts.replyTo));
+    const res = await fetch(`${api}/bot${token}/sendPhoto`, { method: 'POST', body: form });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) {
+      throw new Error(`Telegram sendPhoto lỗi: ${data.description || res.status}`);
+    }
+    return data.result;
   }
 
   async function getOrCreateSecret() {
@@ -347,15 +400,16 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     return { account: acc, created: true };
   }
 
-  // ---- Thắp hương: cooldown 10 phút mỗi user, roll ngay (tỉ lệ CỐ
-  // ĐỊNH 10%), ghi log, trả nội dung ----
-  async function handleThaphuong(from, chat, messageId) {
+  // ---- Khấn (/khan): cooldown 10 phút mỗi user, roll ngay (tỉ lệ CỐ
+  // ĐỊNH 10%), ghi log incense_logs, trả nội dung — đúng vai khấn chữ
+  // của /thaphuong cũ (Diego chốt 19/12/2026) ----
+  async function handleKhan(from, chat, messageId) {
     const nowMs = now();
     const { account } = await ensureAccount(from);
     const logs = await db.listIncenseLogs();
-    const remainingMs = BOT_COOLDOWN_MS - (nowMs - lastUsedTs(logs, account.id));
+    const remainingMs = BOT_KHAN_COOLDOWN_MS - (nowMs - lastUsedTs(logs, account.id));
     if (remainingMs > 0) {
-      await sendMessage(chat.id, cooldownThaphuongText(remainingMs), { replyTo: messageId });
+      await sendMessage(chat.id, cooldownKhanText(remainingMs), { replyTo: messageId });
       return { handled: true, already: true, rare: false, accountId: account.id };
     }
     const { prayer, rare } = rollBotPrayer(rand);
@@ -368,6 +422,32 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
       : `${mention} đã khấn: "${escHtml(prayer)}"`;
     await sendMessage(chat.id, reply, { html: true, replyTo: messageId });
     return { handled: true, already: false, rare, prayer, accountId: account.id };
+  }
+
+  // ---- Thắp hương (/thaphuong): trả 1 ảnh nhang khói ngẫu nhiên,
+  // CHỈ ảnh, không caption (Diego chốt 19/12/2026). Cooldown 30 phút
+  // mỗi user, sổ RIÊNG incense_photo_logs (không lẫn incense_logs
+  // của /khan, không động streak điểm danh). Trong cooldown trả câu
+  // "Khói nghi ngút..." cũ (tối đa 30p). Hết ảnh trong thư mục thì
+  // trả 1 dòng text, không ghi log ----
+  async function handleThaphuong(from, chat, messageId) {
+    const nowMs = now();
+    const { account } = await ensureAccount(from);
+    const logs = await db.listIncensePhotoLogs();
+    const remainingMs = BOT_THAPHUONG_COOLDOWN_MS - (nowMs - lastUsedTs(logs, account.id));
+    if (remainingMs > 0) {
+      await sendMessage(chat.id, cooldownThaphuongText(remainingMs), { replyTo: messageId });
+      return { handled: true, already: true, accountId: account.id };
+    }
+    if (incensePhotos.length === 0) {
+      await sendMessage(chat.id, 'Ảnh nhang khói đang chuẩn bị, con quay lại sau nhé.', { replyTo: messageId });
+      return { handled: true, already: false, noPhoto: true, accountId: account.id };
+    }
+    const photo = incensePhotos[Math.floor(rand() * incensePhotos.length)];
+    // Ghi log TRƯỚC khi gửi (log là nguồn sự thật của luật cooldown 30 phút).
+    await db.addIncensePhotoLog(account.id, nowMs);
+    await sendPhoto(chat.id, photo.path, { replyTo: messageId });
+    return { handled: true, already: false, photo: photo.name, accountId: account.id };
   }
 
   // ---- Xin quẻ: 1 LẦN/NGÀY mỗi user theo ngày lịch VN, ĐỘC LẬP với
@@ -405,7 +485,8 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     if (!from || !from.id || from.is_bot) return { handled: false };
     const text = typeof msg.text === 'string' ? msg.text : '';
     const chatType = chat && chat.type;
-    const isGameCmd = isThaphuongTrigger(text, chatType, username)
+    const isGameCmd = isKhanTrigger(text, chatType, username)
+      || isThaphuongTrigger(text, chatType, username)
       || isXinqueTrigger(text, chatType, username);
     if (!isGameCmd) return { handled: false };
     if (!chat || typeof chat.id !== 'number') return { handled: false };
@@ -414,6 +495,9 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     if (chat.id !== GAME_CHAT_ID) {
       await sendMessage(chat.id, REDIRECT_TEXT, { replyTo: msg.message_id });
       return { handled: true, redirected: true };
+    }
+    if (isKhanTrigger(text, chatType, username)) {
+      return handleKhan(from, chat, msg.message_id);
     }
     if (isThaphuongTrigger(text, chatType, username)) {
       return handleThaphuong(from, chat, msg.message_id);
@@ -444,6 +528,7 @@ function createGameBot({ db, dbAccounts, paperLedger, token, apiBase, publicBase
     _getSecret: getOrCreateSecret,
     _botUsername: () => username,
     _ensureAccount: ensureAccount,
+    _handleKhan: handleKhan,
     _handleThaphuong: handleThaphuong,
     _handleXinque: handleXinque,
   };
@@ -456,10 +541,10 @@ function gameBotEnabled() {
 }
 
 module.exports = {
-  createGameBot, gameBotEnabled, isThaphuongTrigger, isXinqueTrigger,
+  createGameBot, gameBotEnabled, isKhanTrigger, isThaphuongTrigger, isXinqueTrigger,
   isBotCommandTrigger, rollBotPrayer,
-  BOT_RARE_RATE, BOT_COMMANDS, BOT_COOLDOWN_MS,
+  BOT_RARE_RATE, BOT_COMMANDS, BOT_KHAN_COOLDOWN_MS, BOT_THAPHUONG_COOLDOWN_MS,
   GAME_CHAT_ID, REDIRECT_TEXT, XINQUE_AFTER_HOURS_TEXT,
-  cooldownThaphuongText, fmtCooldownMinutes,
+  cooldownThaphuongText, cooldownKhanText, fmtCooldownMinutes,
   isXinqueHours, minutesOfDayVN, vnDayKey, drewXinqueToday, cleanGameDisplayName,
 };

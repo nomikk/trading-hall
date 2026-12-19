@@ -102,6 +102,16 @@ const MIGRATIONS = [
      created_at TIMESTAMPTZ DEFAULT now()
    )`,
   `CREATE INDEX IF NOT EXISTS idx_incense_logs_account ON incense_logs (account_id, created_at)`,
+  // Log thắp hương ảnh của bot game (Diego chốt 19/12/2026): 1 dòng mỗi
+  // lần /thaphuong trả ảnh THẬT SỰ. Sổ RIÊNG với incense_logs — cooldown
+  // 30 phút ĐỘC LẬP với lượt khấn /khan (khấn rồi vẫn xem ảnh được và
+  // ngược lại); không động streak điểm danh của incense_logs.
+  `CREATE TABLE IF NOT EXISTS incense_photo_logs (
+     id SERIAL PRIMARY KEY,
+     account_id INTEGER NOT NULL REFERENCES accounts(id),
+     created_at TIMESTAMPTZ DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_incense_photo_logs_account ON incense_photo_logs (account_id, created_at)`,
   // Log rút quẻ của bot game (Diego chốt 14/12/2026): 1 dòng mỗi lần rút
   // quẻ THẬT SỰ. Sổ RIÊNG với incense_logs — giới hạn 1 quẻ/ngày VN
   // ĐỘC LẬP với lượt thắp hương (khấn rồi vẫn rút quẻ được và ngược
@@ -442,6 +452,23 @@ function createPgDb(connectionString) {
          ORDER BY l.id ASC`);
       return rows.map(normIncense);
     },
+    // ---- Log thắp hương ảnh bot game (sổ riêng với incense_logs) ----
+    async addIncensePhotoLog(accountId, tsMs) {
+      if (tsMs) {
+        await query('INSERT INTO incense_photo_logs (account_id, created_at) VALUES ($1, to_timestamp($2 / 1000.0))',
+          [accountId, tsMs]);
+      } else {
+        await query('INSERT INTO incense_photo_logs (account_id) VALUES ($1)', [accountId]);
+      }
+    },
+    async listIncensePhotoLogs() {
+      const rows = await query(
+        'SELECT account_id, created_at FROM incense_photo_logs ORDER BY id ASC');
+      return rows.map((r) => ({
+        account_id: Number(r.account_id),
+        ts: r.created_at ? new Date(r.created_at).getTime() : Date.now(),
+      }));
+    },
     // ---- Log rút quẻ bot game (sổ riêng với incense_logs) ----
     async addFortuneLog(accountId, tsMs) {
       if (tsMs) {
@@ -466,6 +493,7 @@ function createPgDb(connectionString) {
       const acc = await this.getAccountById(id);
       if (!acc) return false;
       await query('DELETE FROM incense_logs WHERE account_id = $1', [id]);
+      await query('DELETE FROM incense_photo_logs WHERE account_id = $1', [id]);
       await query('DELETE FROM fortune_logs WHERE account_id = $1', [id]);
       await query('DELETE FROM trades WHERE account_id = $1', [id]);
       await query('DELETE FROM paper_events WHERE account_id = $1', [id]);
@@ -492,6 +520,7 @@ function createMemoryDb() {
   const chat = [];           // chat_messages rows (cũ -> mới), cắt ở CHAT_KEEP
   const npcMem = new Map();  // account_key -> object trí nhớ Mây (bản sao sâu)
   const incense = [];        // incense_logs rows {account_id, ts} (cũ -> mới)
+  const incensePhotos = [];  // incense_photo_logs rows {account_id, ts} (cũ -> mới)
   const fortune = [];        // fortune_logs rows {account_id, ts} (cũ -> mới)
   let nextId = 1;
   let nextTradeId = 1;
@@ -688,6 +717,13 @@ function createMemoryDb() {
         };
       });
     },
+    // ---- Log thắp hương ảnh bot game (mô phỏng đúng interface bản pg) ----
+    async addIncensePhotoLog(accountId, tsMs) {
+      incensePhotos.push({ account_id: Number(accountId), ts: tsMs || Date.now() });
+    },
+    async listIncensePhotoLogs() {
+      return incensePhotos.map((r) => ({ account_id: r.account_id, ts: r.ts }));
+    },
     // ---- Log rút quẻ bot game (mô phỏng đúng interface bản pg) ----
     async addFortuneLog(accountId, tsMs) {
       fortune.push({ account_id: Number(accountId), ts: tsMs || Date.now() });
@@ -703,6 +739,9 @@ function createMemoryDb() {
       npcMem.delete('db:' + nid);
       for (let i = incense.length - 1; i >= 0; i--) {
         if (incense[i].account_id === nid) incense.splice(i, 1);
+      }
+      for (let i = incensePhotos.length - 1; i >= 0; i--) {
+        if (incensePhotos[i].account_id === nid) incensePhotos.splice(i, 1);
       }
       for (let i = fortune.length - 1; i >= 0; i--) {
         if (fortune[i].account_id === nid) fortune.splice(i, 1);

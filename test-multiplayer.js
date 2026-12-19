@@ -2376,7 +2376,7 @@ async function main() {
       const { createDb: mkDbG } = require('../server/db');
       const { createDbAccounts: mkAccG } = require('../server/dbAccounts');
       const { createPaperLedger: mkPlG } = require('../server/paperLedger');
-      const { createGameBot: mkBotG, isThaphuongTrigger: isTrigG, isXinqueTrigger: isXinG, BOT_COMMANDS: CMDS_G, BOT_COOLDOWN_MS: BOT_CD_G, GAME_CHAT_ID: GAME_CHAT_G, REDIRECT_TEXT: REDIRECT_G, XINQUE_AFTER_HOURS_TEXT: XINQUE_AFTER_HOURS_G, rollBotPrayer: rollBotPrayerG, cooldownThaphuongText: cooldownThaphuongG, fmtCooldownMinutes: fmtCooldownMinutesG, isXinqueHours: isXinqueHoursG, vnDayKey: vnDayKeyG, drewXinqueToday: drewXinqueTodayG } = require('../server/gameBot');
+      const { createGameBot: mkBotG, isKhanTrigger: isKhanG, isThaphuongTrigger: isTrigG, isXinqueTrigger: isXinG, BOT_COMMANDS: CMDS_G, BOT_KHAN_COOLDOWN_MS: BOT_KHAN_CD_G, BOT_THAPHUONG_COOLDOWN_MS: BOT_PHOTO_CD_G, GAME_CHAT_ID: GAME_CHAT_G, REDIRECT_TEXT: REDIRECT_G, XINQUE_AFTER_HOURS_TEXT: XINQUE_AFTER_HOURS_G, rollBotPrayer: rollBotPrayerG, cooldownThaphuongText: cooldownThaphuongG, cooldownKhanText: cooldownKhanG, fmtCooldownMinutes: fmtCooldownMinutesG, isXinqueHours: isXinqueHoursG, vnDayKey: vnDayKeyG, drewXinqueToday: drewXinqueTodayG } = require('../server/gameBot');
       const WELF = require('../server/welfare');
       const PMG = require('../server/prayerMath');
       const FMG = require('../server/fortuneMath');
@@ -2402,6 +2402,25 @@ async function main() {
       check('GameBot trigger: tin thường / /xinque -> KHÔNG khớp',
         !isTrigG('xin chào mọi người', 'supergroup', 'ThanTai_ToDai_bot')
         && !isTrigG('/xinque', 'private', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: /khan trong nhóm -> khớp',
+        isKhanG('/khan', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: /khan@ThanTai_ToDai_bot + chữ thừa -> khớp',
+        isKhanG('/khan@ThanTai_ToDai_bot xin khấn', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: /KHAN hoa/thường -> khớp',
+        isKhanG('/KHAN', 'group', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: /khanx -> KHÔNG khớp',
+        !isKhanG('/khanx', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: @ThanTai_ToDai_bot khan -> khớp',
+        isKhanG('@thantai_todai_bot KHAN', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: @bot_khac khan -> KHÔNG khớp',
+        !isKhanG('@bot_khac khan', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: DM bare "khan" -> khớp',
+        isKhanG('khan', 'private', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: nhóm bare "khan" -> KHÔNG khớp',
+        !isKhanG('khan', 'supergroup', 'ThanTai_ToDai_bot'));
+      check('GameBot trigger: /khan không khớp thaphuong và ngược lại',
+        !isKhanG('/thaphuong', 'supergroup', 'ThanTai_ToDai_bot')
+        && !isTrigG('/khan', 'supergroup', 'ThanTai_ToDai_bot'));
       // --- Unit: thời gian còn lại tới 00:00 VN tiếp theo (welfare.js) ---
       const tVN = (s) => Date.parse(`2026-12-14T${s}+07:00`);
       check('Cooldown VN: 23:00 -> còn 1 giờ',
@@ -2428,19 +2447,34 @@ async function main() {
           && WELF.dayKeyVN(new Date(t + (totalMin - 1) * 60000)) === WELF.dayKeyVN(new Date(t)),
           `${hours}h${minutes}m`);
       }
-      // --- Unit: cooldown thắp hương 10 phút (Diego chốt 15/12/2026)
-      // + xin quẻ 1 lần/ngày theo ngày VN, khung 00:00–19:30 VN (Diego chốt
-      // 19/12/2026, thay cooldown 24 giờ rolling 18/12/2026) ---
-      check('Cooldown 10 phút: BOT_COOLDOWN_MS đúng 10 phút',
-        BOT_CD_G === 10 * 60 * 1000, `ms=${BOT_CD_G}`);
-      check('Cooldown 10 phút: fmtCooldownMinutes làm tròn lên, không bao giờ 0, tối đa 10',
+      // --- Unit: cooldown khấn 10 phút + thắp hương ảnh 30 phút (Diego chốt
+      // 19/12/2026: /khan nhận vai khấn chữ của /thaphuong cũ, /thaphuong
+      // chuyển sang trả ảnh) + xin quẻ 1 lần/ngày theo ngày VN, khung
+      // 00:00–19:30 VN (Diego chốt 19/12/2026) ---
+      check('Cooldown khấn 10 phút: BOT_KHAN_COOLDOWN_MS đúng 10 phút; thắp hương ảnh 30 phút: BOT_THAPHUONG_COOLDOWN_MS đúng 30 phút',
+        BOT_KHAN_CD_G === 10 * 60 * 1000 && BOT_PHOTO_CD_G === 30 * 60 * 1000,
+        `khan=${BOT_KHAN_CD_G} photo=${BOT_PHOTO_CD_G}`);
+      check('Cooldown phút: fmtCooldownMinutes làm tròn lên, không bao giờ 0, tối đa theo maxMin (mặc định 10, ảnh 30)',
         fmtCooldownMinutesG(600000) === 10 && fmtCooldownMinutesG(599999) === 10
         && fmtCooldownMinutesG(300000) === 5 && fmtCooldownMinutesG(30001) === 1
         && fmtCooldownMinutesG(60000) === 1 && fmtCooldownMinutesG(1) === 1
-        && fmtCooldownMinutesG(0) === 1 && fmtCooldownMinutesG(11 * 60000) === 10);
-      check('Cooldown 10 phút: câu trả lời mềm thắp hương giọng đùa "khói nghi ngút" (Diego chốt 18/12/2026), báo phút dạng "10p"',
-        cooldownThaphuongG(600000) === 'Khói nghi ngút lắm rồi cho ta thở với, 10p nữa thắp nhang lại nhé.'
+        && fmtCooldownMinutesG(0) === 1 && fmtCooldownMinutesG(11 * 60000) === 10
+        && fmtCooldownMinutesG(30 * 60000, 30) === 30 && fmtCooldownMinutesG(31 * 60000, 30) === 30
+        && fmtCooldownMinutesG(5 * 60000, 30) === 5);
+      check('Cooldown thắp hương ảnh: câu "khói nghi ngút" cũ, báo phút dạng "30p" tối đa 30 (Diego chốt 19/12/2026)',
+        cooldownThaphuongG(30 * 60000) === 'Khói nghi ngút lắm rồi cho ta thở với, 30p nữa thắp nhang lại nhé.'
+        && cooldownThaphuongG(600000) === 'Khói nghi ngút lắm rồi cho ta thở với, 10p nữa thắp nhang lại nhé.'
         && cooldownThaphuongG(30000) === 'Khói nghi ngút lắm rồi cho ta thở với, 1p nữa thắp nhang lại nhé.');
+      check('Cooldown khấn: câu "đợi Ta hiểu..." đúng nguyên văn Diego chốt 19/12/2026, báo phút dạng "10 phút"',
+        cooldownKhanG(600000) === 'đợi Ta hiểu xem con đang xin cái gì đã, rồi hẵng khấn tiếp, quay lại sau 10 phút nhé.'
+        && cooldownKhanG(300000) === 'đợi Ta hiểu xem con đang xin cái gì đã, rồi hẵng khấn tiếp, quay lại sau 5 phút nhé.'
+        && cooldownKhanG(60000) === 'đợi Ta hiểu xem con đang xin cái gì đã, rồi hẵng khấn tiếp, quay lại sau 1 phút nhé.');
+      check('Menu lệnh: đủ 3 lệnh khan + thaphuong + xinque, đúng mô tả + thứ tự',
+        CMDS_G.length === 3 && CMDS_G[0].command === 'khan'
+        && CMDS_G[0].description === 'Khấn một lời cầu (mỗi 10 phút)'
+        && CMDS_G[1].command === 'thaphuong'
+        && CMDS_G[1].description === 'Thắp hương, xem ảnh nhang khói (mỗi 30 phút)'
+        && CMDS_G[2].command === 'xinque');
       check('Xin quẻ 1 lần/ngày: vnDayKey cùng ngày VN thì bằng nhau, khác ngày thì khác (ranh giới 00:00 VN)',
         vnDayKeyG(Date.parse('2026-12-16T00:00:00+07:00')) !== vnDayKeyG(Date.parse('2026-12-15T23:59:00+07:00'))
         && vnDayKeyG(Date.parse('2026-12-16T19:29:00+07:00')) === vnDayKeyG(Date.parse('2026-12-16T00:00:00+07:00'))
@@ -2473,7 +2507,7 @@ async function main() {
           let body = {};
           try { body = JSON.parse(buf || '{}'); } catch { /* bỏ qua */ }
           const m = /\/bot[^/]+\/(\w+)/.exec(rq.url || '');
-          gcalls.push({ method: m ? m[1] : '?', body });
+          gcalls.push({ method: m ? m[1] : '?', body, raw: buf });
           rs.writeHead(200, { 'Content-Type': 'application/json' });
           rs.end(JSON.stringify({ ok: true, result: true }));
         });
@@ -2492,12 +2526,15 @@ async function main() {
       const ggroup = { id: -1002199771359, type: 'supergroup' };
       const gdm = (id) => ({ id, type: 'private' });
       const gsends = () => gcalls.filter((c) => c.method === 'sendMessage');
+      const gphotos = () => gcalls.filter((c) => c.method === 'sendPhoto');
       const glast = () => gsends().pop();
+      const glastPhoto = () => gphotos().pop();
       const glastText = () => { const m = glast(); return m ? (m.body.text || '') : ''; };
       const glogs = async () => (await gdb.listIncenseLogs()).length;
-      const r1 = await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      const gplogs = async () => (await gdb.listIncensePhotoLogs()).length;
+      const r1 = await gsay('/khan', guser(777001, 'An', 'an_nguyen'), ggroup);
       const acc1 = await ga.getByTelegram(777001);
-      check('GameBot: /thaphuong nhóm -> tự tạo tài khoản login tg777001, tên hiển thị "An"',
+      check('GameBot: /khan nhóm -> tự tạo tài khoản login tg777001, tên hiển thị "An"',
         r1.handled && !r1.already && acc1 && acc1.login_username === 'tg777001'
         && acc1.display_name === 'An', acc1 ? `login=${acc1.login_username} name=${acc1.display_name}` : 'không thấy tài khoản');
       check('GameBot: tin trả lời mention tg://user?id=777001 + câu khấn trong ngoặc kép, parse_mode HTML + reply đúng tin',
@@ -2507,58 +2544,58 @@ async function main() {
           || PMG.PRAYER_RARE.some((p) => glastText().includes(p))),
         glastText().slice(0, 80));
       const logs1 = await glogs();
-      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
-      check('GameBot: gọi lại ngay (trong cooldown 10 phút) -> từ chối mềm 1 dòng "khói nghi ngút" còn 10p, KHÔNG ghi thêm log',
-        glastText() === cooldownThaphuongG(BOT_CD_G)
-        && glastText() === 'Khói nghi ngút lắm rồi cho ta thở với, 10p nữa thắp nhang lại nhé.'
+      await gsay('/khan', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot: gọi lại ngay (trong cooldown 10 phút) -> từ chối mềm 1 dòng "đợi Ta hiểu..." còn 10 phút, KHÔNG ghi thêm log',
+        glastText() === cooldownKhanG(BOT_KHAN_CD_G)
+        && glastText() === 'đợi Ta hiểu xem con đang xin cái gì đã, rồi hẵng khấn tiếp, quay lại sau 10 phút nhé.'
         && !glastText().includes('đã khấn')
         && (await glogs()) === logs1, glastText());
       gnow += 9 * 60 * 1000; // còn 1 phút cooldown
-      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
-      check('GameBot: còn đúng 1 phút cooldown -> "khói nghi ngút" còn 1p nữa, KHÔNG ghi thêm log',
-        glastText() === cooldownThaphuongG(60 * 1000)
-        && glastText() === 'Khói nghi ngút lắm rồi cho ta thở với, 1p nữa thắp nhang lại nhé.'
+      await gsay('/khan', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot: còn đúng 1 phút cooldown -> "đợi Ta hiểu..." còn 1 phút nữa, KHÔNG ghi thêm log',
+        glastText() === cooldownKhanG(60 * 1000)
+        && glastText() === 'đợi Ta hiểu xem con đang xin cái gì đã, rồi hẵng khấn tiếp, quay lại sau 1 phút nhé.'
         && (await glogs()) === logs1, glastText());
       gnow += 60 * 1000; // đúng 10 phút sau lần khấn đầu -> hết cooldown
-      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      await gsay('/khan', guser(777001, 'An', 'an_nguyen'), ggroup);
       check('GameBot: đúng 10 phút sau lần khấn -> hết cooldown, khấn lại được, log tăng 1',
         glastText().includes('đã khấn') && (await glogs()) === logs1 + 1);
       gnow += 5 * 60 * 1000; // còn 5 phút cooldown sau lần khấn thứ hai
-      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
-      check('GameBot: còn 5 phút cooldown -> "khói nghi ngút" còn 5p nữa, KHÔNG ghi thêm log',
-        glastText() === 'Khói nghi ngút lắm rồi cho ta thở với, 5p nữa thắp nhang lại nhé.'
+      await gsay('/khan', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot: còn 5 phút cooldown -> "đợi Ta hiểu..." còn 5 phút nữa, KHÔNG ghi thêm log',
+        glastText() === 'đợi Ta hiểu xem con đang xin cái gì đã, rồi hẵng khấn tiếp, quay lại sau 5 phút nhé.'
         && (await glogs()) === logs1 + 1, glastText());
       gnow += 5 * 60 * 1000; // đúng 10 phút sau lần khấn thứ hai -> hết cooldown
-      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      await gsay('/khan', guser(777001, 'An', 'an_nguyen'), ggroup);
       check('GameBot: hết cooldown lần nữa -> khấn lại được, log tăng 1',
         glastText().includes('đã khấn') && (await glogs()) === logs1 + 2);
       gnow = Date.parse('2026-12-15T23:30:00+07:00'); // cùng ngày VN, đã qua cooldown từ lâu
-      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      await gsay('/khan', guser(777001, 'An', 'an_nguyen'), ggroup);
       check('GameBot: KHÔNG còn giới hạn ngày — cùng ngày VN, hết cooldown là khấn lại được, log tăng 1',
         glastText().includes('đã khấn') && (await glogs()) === logs1 + 3);
-      const rM = await gsay('@ThanTai_ToDai_bot thaphuong', guser(777002, 'Bình', 'binh'), ggroup);
-      check('GameBot: dạng mention @bot + thaphuong -> khớp',
+      const rM = await gsay('@ThanTai_ToDai_bot khan', guser(777002, 'Bình', 'binh'), ggroup);
+      check('GameBot: dạng mention @bot + khan -> khớp',
         rM.handled && glastText().includes('tg://user?id=777002'));
-      const rD = await gsay('thaphuong', guser(777003, 'Chi', 'chi'), gdm(777003));
-      check('GameBot: DM bare "thaphuong" -> chỉ trả 1 dòng hướng về nhóm (phạm vi chat duy nhất)',
+      const rD = await gsay('khan', guser(777003, 'Chi', 'chi'), gdm(777003));
+      check('GameBot: DM bare "khan" -> chỉ trả 1 dòng hướng về nhóm (phạm vi chat duy nhất)',
         rD.handled && rD.redirected && glastText() === REDIRECT_G);
       const beforeBot = gsends().length;
-      await gsay('/thaphuong', { id: 9288046809, is_bot: true, username: 'btczz_bot' }, ggroup);
+      await gsay('/khan', { id: 9288046809, is_bot: true, username: 'btczz_bot' }, ggroup);
       await gsay('xin chào mọi người', guser(777004, 'Dung', 'dung'), ggroup);
       check('GameBot: tin bot khác + tin thường -> bỏ qua im lặng',
         gsends().length === beforeBot);
-      const rFake = await gsay('/thaphuong Lời khấn giả mạo của tôi', guser(777005, 'Giả', 'gia'), ggroup);
+      const rFake = await gsay('/khan Lời khấn giả mạo của tôi', guser(777005, 'Giả', 'gia'), ggroup);
       check('GameBot: CHỨNG THỰC — chữ người dùng gõ kèm lệnh không bao giờ lọt vào tin trả lời',
         rFake.handled && !glastText().includes('giả mạo')
         && (PMG.PRAYER_COMMON.some((p) => glastText().includes(p))
           || PMG.PRAYER_RARE.some((p) => glastText().includes(p))),
         glastText().slice(0, 80));
-      await gsay('/thaphuong', guser(777006, 'Admin', 'admin_fake'), ggroup);
+      await gsay('/khan', guser(777006, 'Admin', 'admin_fake'), ggroup);
       const accF = await ga.getByTelegram(777006);
       check('GameBot: tên Telegram dính bộ lọc (Admin) -> tên hiển thị rơi về khach<id>',
         !!accF && /^khach\d+$/.test(accF.display_name || ''), `name=${accF && accF.display_name}`);
       await ga.registerByTelegram(888002, 'cu_nguoi');
-      await gsay('/thaphuong', guser(888002, 'Cụ', 'cu_nguoi'), ggroup);
+      await gsay('/khan', guser(888002, 'Cụ', 'cu_nguoi'), ggroup);
       const accOld = await ga.getByTelegram(888002);
       check('GameBot: tài khoản đã có (bot đăng ký cũ) -> dùng lại, login giữ nguyên',
         !!accOld && accOld.login_username === 'cu_nguoi', `login=${accOld && accOld.login_username}`);
@@ -2568,7 +2605,7 @@ async function main() {
         apiBase: `http://localhost:${gmock.address().port}`, publicBaseUrl: 'http://localhost',
         botUsername: 'ThanTai_ToDai_bot', nowFn: () => gnow, rng: () => 0,
       });
-      await botRare.handleMessage({ message_id: 900, from: guser(777101, 'Hiếm', 'hiem'), chat: ggroup, text: '/thaphuong' });
+      await botRare.handleMessage({ message_id: 900, from: guser(777101, 'Hiếm', 'hiem'), chat: ggroup, text: '/khan' });
       check('GameBot: câu hiếm -> <b> + <blockquote> + dòng 🔥 Lời khấn hiếm',
         glastText().includes('<b>') && glastText().includes('<blockquote>')
         && glastText().includes('🔥 Lời khấn hiếm')
@@ -2578,7 +2615,7 @@ async function main() {
         apiBase: `http://localhost:${gmock.address().port}`, publicBaseUrl: 'http://localhost',
         botUsername: 'ThanTai_ToDai_bot', nowFn: () => gnow, rng: () => 0.99,
       });
-      await botCommon.handleMessage({ message_id: 901, from: guser(777102, 'Thường', 'thuong'), chat: ggroup, text: '/thaphuong' });
+      await botCommon.handleMessage({ message_id: 901, from: guser(777102, 'Thường', 'thuong'), chat: ggroup, text: '/khan' });
       check('GameBot: câu thường -> ngoặc kép, KHÔNG có <b>/<blockquote>',
         glastText().includes('đã khấn: "') && !glastText().includes('<b>')
         && !glastText().includes('<blockquote>'), glastText().slice(0, 80));
@@ -2612,15 +2649,64 @@ async function main() {
       check('GameBot: tài khoản lỗ sâu PnL=-1500 đã ghi sổ',
         Math.abs(gpl.pnlOf(await gpl.get(accLoss.account.id)) + 1500) < 1e-9,
         `pnl=${gpl.pnlOf(await gpl.get(accLoss.account.id))}`);
-      await mkGBot({ rng: () => 0.05 }).handleMessage({ message_id: 910, from: guser(777301, 'Lỗ', 'lo'), chat: ggroup, text: '/thaphuong' });
+      await mkGBot({ rng: () => 0.05 }).handleMessage({ message_id: 910, from: guser(777301, 'Lỗ', 'lo'), chat: ggroup, text: '/khan' });
       check('GameBot: tài khoản lỗ sâu, rng 0.05 -> vẫn ra lời khấn HIẾM (tỉ lệ cố định)',
         glastText().includes('<b>') && glastText().includes('🔥 Lời khấn hiếm'), glastText().slice(0, 80));
       const accLoss2 = await gbot._ensureAccount(guser(777302, 'Lỗ2', 'lo2'));
       await gpl.ensure(accLoss2.account.id);
       await gpl.applyTrade(accLoss2.account.id, -1500);
-      await mkGBot({ rng: () => 0.5 }).handleMessage({ message_id: 911, from: guser(777302, 'Lỗ2', 'lo2'), chat: ggroup, text: '/thaphuong' });
+      await mkGBot({ rng: () => 0.5 }).handleMessage({ message_id: 911, from: guser(777302, 'Lỗ2', 'lo2'), chat: ggroup, text: '/khan' });
       check('GameBot: tài khoản lỗ sâu, rng 0.5 -> ra lời khấn THƯỜNG (tỉ lệ cố định)',
         glastText().includes('đã khấn: "') && !glastText().includes('<b>'), glastText().slice(0, 80));
+      // --- Thắp hương ảnh (/thaphuong): 1 ảnh ngẫu nhiên, CHỈ ảnh
+      // không caption, cooldown 30 phút, sổ RIÊNG incense_photo_logs
+      // (Diego chốt 19/12/2026) ---
+      const plogsBefore = await gplogs();
+      const klogsBeforePhoto = await glogs();
+      const sendsBeforePhoto = gsends().length;
+      const rP1 = await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot thaphuong ảnh: /thaphuong -> gửi 1 ảnh (sendPhoto, không caption), tên ảnh đúng rng 0.99 -> tấm cuối pexels-9547310.jpg, reply vào tin kích hoạt',
+        rP1.handled && !rP1.already && rP1.photo === 'pexels-9547310.jpg'
+        && gphotos().length === 1 && (glastPhoto().raw || '').includes('filename="pexels-9547310.jpg"')
+        && (glastPhoto().raw || '').includes('reply_to_message_id')
+        && gsends().length === sendsBeforePhoto, rP1.photo || 'không có ảnh');
+      check('GameBot thaphuong ảnh: chỉ ghi incense_photo_logs (+1), KHÔNG động incense_logs của /khan',
+        (await gplogs()) === plogsBefore + 1 && (await glogs()) === klogsBeforePhoto);
+      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot thaphuong ảnh: gọi lại ngay (trong cooldown 30 phút) -> 1 dòng "khói nghi ngút" còn 30p, KHÔNG gửi thêm ảnh, KHÔNG ghi thêm log',
+        glastText() === cooldownThaphuongG(BOT_PHOTO_CD_G)
+        && glastText() === 'Khói nghi ngút lắm rồi cho ta thở với, 30p nữa thắp nhang lại nhé.'
+        && gphotos().length === 1 && (await gplogs()) === plogsBefore + 1, glastText());
+      gnow += 29 * 60 * 1000; // còn 1 phút cooldown ảnh
+      await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot thaphuong ảnh: còn đúng 1 phút cooldown -> "khói nghi ngút" còn 1p nữa, KHÔNG gửi thêm ảnh',
+        glastText() === cooldownThaphuongG(60 * 1000)
+        && glastText() === 'Khói nghi ngút lắm rồi cho ta thở với, 1p nữa thắp nhang lại nhé.'
+        && gphotos().length === 1 && (await gplogs()) === plogsBefore + 1, glastText());
+      gnow += 60 * 1000; // đúng 30 phút sau lần xem ảnh đầu -> hết cooldown
+      const rP2 = await gsay('/thaphuong', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot thaphuong ảnh: đúng 30 phút sau -> hết cooldown, xem ảnh lại được, log ảnh tăng 1',
+        rP2.handled && !rP2.already && rP2.photo === 'pexels-9547310.jpg'
+        && gphotos().length === 2 && (await gplogs()) === plogsBefore + 2);
+      const rKAfterPhoto = await gsay('/khan', guser(777001, 'An', 'an_nguyen'), ggroup);
+      check('GameBot độc lập: vừa xem ảnh xong vẫn khấn được ngay (sổ ảnh không chặn /khan)',
+        rKAfterPhoto.handled && !rKAfterPhoto.already && glastText().includes('đã khấn'));
+      const rPFresh = await gsay('/thaphuong', guser(777150, 'MớiA', 'moia'), ggroup);
+      const rKFresh = await gsay('/khan', guser(777150, 'MớiA', 'moia'), ggroup);
+      check('GameBot độc lập: user mới xem ảnh rồi khấn ngay -> cả hai đều được',
+        rPFresh.handled && !rPFresh.already && rKFresh.handled && !rKFresh.already);
+      const botNoPhoto = mkBotG({
+        db: gdb, dbAccounts: ga, paperLedger: gpl, token: 'GAMETOKEN',
+        apiBase: `http://localhost:${gmock.address().port}`, publicBaseUrl: 'http://localhost',
+        botUsername: 'ThanTai_ToDai_bot', nowFn: () => gnow, rng: () => 0.99,
+        incenseDir: '/tmp/khong-co-thu-muc-anh-nay',
+      });
+      const photosBeforeEmpty = gphotos().length;
+      const plogsBeforeEmpty = await gplogs();
+      await botNoPhoto.handleMessage({ message_id: 920, from: guser(777160, 'Trong', 'trong'), chat: ggroup, text: '/thaphuong' });
+      check('GameBot thaphuong ảnh: thư mục ảnh trống -> trả 1 dòng text báo chuẩn bị, KHÔNG gửi ảnh, KHÔNG ghi log',
+        glastText() === 'Ảnh nhang khói đang chuẩn bị, con quay lại sau nhé.'
+        && gphotos().length === photosBeforeEmpty && (await gplogs()) === plogsBeforeEmpty, glastText());
       // --- Xin quẻ: trigger + 1 lượt/ngày + độc lập với thắp hương ---
       check('GameBot xinque: bộ quẻ đủ 16 (4 Cát + 12 còn lại), tên + lời giải không rỗng',
         FMG.FORTUNE_ALL.length === 16 && FMG.FORTUNE_CAT.length === 4 && FMG.FORTUNE_REST.length === 12
@@ -2732,7 +2818,10 @@ async function main() {
       await gsay('/xinque', guser(777603, 'LạcQ', 'lacq'), { id: -1005652834444, type: 'supergroup' });
       check('GameBot scope: /xinque từ group khác -> 1 dòng hướng về nhóm',
         glastText() === REDIRECT_G);
-      const rScopeOk = await gsay('/thaphuong', guser(777604, 'Đúng', 'dung'), ggroup);
+      await gsay('/khan', guser(777605, 'LạcK', 'lack'), { id: -1005652834444, type: 'supergroup' });
+      check('GameBot scope: /khan từ group khác -> 1 dòng hướng về nhóm',
+        glastText() === REDIRECT_G);
+      const rScopeOk = await gsay('/khan', guser(777604, 'Đúng', 'dung'), ggroup);
       check('GameBot scope: lệnh từ -1002199771359 -> thực thi bình thường',
         rScopeOk.handled && !rScopeOk.redirected && glastText().includes('đã khấn'));
       // 2000 lượt, tỉ lệ Cát kỳ vọng 10% (mỗi quẻ Cát 2,5%).
@@ -2782,20 +2871,20 @@ async function main() {
       const secG = await gbot._getSecret();
       const resBad = mkRes();
       await gbot.webhookHandler(mkReq({ 'x-telegram-bot-api-secret-token': 'sai-secret' },
-        { update_id: 1, message: { message_id: 950, from: guser(777201, 'Webhook', 'wh'), chat: ggroup, text: '/thaphuong' } }), resBad);
+        { update_id: 1, message: { message_id: 950, from: guser(777201, 'Webhook', 'wh'), chat: ggroup, text: '/khan' } }), resBad);
       check('GameBot webhook: sai secret -> 403', resBad.statusCode === 403, `status=${resBad.statusCode}`);
       const resOk = mkRes();
       const sendsBeforeWh = gsends().length;
       await gbot.webhookHandler(mkReq({ 'x-telegram-bot-api-secret-token': secG },
-        { update_id: 2, message: { message_id: 951, from: guser(777201, 'Webhook', 'wh'), chat: ggroup, text: '/thaphuong' } }), resOk);
+        { update_id: 2, message: { message_id: 951, from: guser(777201, 'Webhook', 'wh'), chat: ggroup, text: '/khan' } }), resOk);
       check('GameBot webhook: đúng secret -> 200 + gửi lời khấn qua mock API',
         resOk.statusCode === 200 && resOk.body && resOk.body.ok === true
         && gsends().length === sendsBeforeWh + 1 && glastText().includes('đã khấn'));
       // setMyCommands lúc boot: gọi start() qua mock API, kiểm tra
-      // payload — đúng 2 lệnh + đúng mô tả + scope chat -1002199771359.
+      // payload — đúng 3 lệnh + đúng mô tả + scope chat -1002199771359.
       await gbot.start();
       const cmdCall = gcalls.find((c) => c.method === 'setMyCommands');
-      check('GameBot setMyCommands: boot đăng ký đúng 2 lệnh, đúng mô tả, scope chat -1002199771359',
+      check('GameBot setMyCommands: boot đăng ký đúng 3 lệnh, đúng mô tả, scope chat -1002199771359',
         !!cmdCall && JSON.stringify(cmdCall.body.commands) === JSON.stringify(CMDS_G)
         && cmdCall.body.scope && cmdCall.body.scope.type === 'chat'
         && cmdCall.body.scope.chat_id === -1002199771359,
@@ -2941,7 +3030,7 @@ async function main() {
           !!whG && !!whG.body.secret_token && String(whG.body.url || '').includes('/telegram/game/webhook'),
           whG ? String(whG.body.url) : 'không thấy setWebhook');
         const cmdG = tgCallsG.find((c) => c.method === 'setMyCommands');
-        check('GameBot production: boot gọi setMyCommands đúng 2 lệnh + scope chat -1002199771359',
+        check('GameBot production: boot gọi setMyCommands đúng 3 lệnh + scope chat -1002199771359',
           !!cmdG && JSON.stringify(cmdG.body.commands) === JSON.stringify(CMDS_G)
           && cmdG.body.scope && cmdG.body.scope.type === 'chat'
           && cmdG.body.scope.chat_id === -1002199771359,
@@ -2968,16 +3057,23 @@ async function main() {
           const m = tgCallsG.filter((c) => c.method === 'sendMessage').pop();
           return m ? (m.body.text || '') : '';
         };
-        const badG = await sendUpdG(updG('/thaphuong'), 'sai-secret');
+        const badG = await sendUpdG(updG('/khan'), 'sai-secret');
         check('GameBot production: webhook sai secret -> 403', badG === 403, `status=${badG}`);
         const okG = await sendUpdG(updG('/thaphuong'), secretG);
-        check('GameBot production: /thaphuong qua webhook thật -> 200 + mock API nhận lời khấn có mention',
-          okG === 200 && lastTextG().includes('tg://user?id=777111') && lastTextG().includes('đã khấn'),
-          lastTextG().slice(0, 80));
+        check('GameBot production: /thaphuong qua webhook thật -> 200 + mock API nhận sendPhoto',
+          okG === 200 && tgCallsG.some((c) => c.method === 'sendPhoto'),
+          `sendPhoto=${tgCallsG.some((c) => c.method === 'sendPhoto')}`);
         const againG = await sendUpdG(updG('/thaphuong'), secretG);
-        check('GameBot production: gọi lại ngay (trong cooldown 10 phút) -> từ chối mềm 1 dòng "khói nghi ngút" còn Xp',
+        check('GameBot production: gọi lại ngay (trong cooldown 30 phút) -> từ chối mềm 1 dòng "khói nghi ngút" còn 30p',
           againG === 200 && lastTextG().startsWith('Khói nghi ngút lắm rồi cho ta thở với, ')
-          && /Khói nghi ngút lắm rồi cho ta thở với, \d+p nữa thắp nhang lại nhé\.$/.test(lastTextG()), lastTextG());
+          && /Khói nghi ngút lắm rồi cho ta thở với, 30p nữa thắp nhang lại nhé\.$/.test(lastTextG()), lastTextG());
+        const okK = await sendUpdG(updG('/khan'), secretG);
+        check('GameBot production: /khan qua webhook thật -> 200 + mock API nhận lời khấn có mention',
+          okK === 200 && lastTextG().includes('tg://user?id=777111') && lastTextG().includes('đã khấn'),
+          lastTextG().slice(0, 80));
+        const againK = await sendUpdG(updG('/khan'), secretG);
+        check('GameBot production: gọi lại /khan ngay (trong cooldown 10 phút) -> 1 dòng "đợi Ta hiểu..." còn 10 phút',
+          againK === 200 && lastTextG() === 'đợi Ta hiểu xem con đang xin cái gì đã, rồi hẵng khấn tiếp, quay lại sau 10 phút nhé.', lastTextG());
         const inHoursQ = isXinqueHoursG(Date.now());
         const okQ = await sendUpdG(updG('/xinque', 777112), secretG);
         check('GameBot production: /xinque qua webhook thật -> 200 + mock API nhận quẻ (trong khung giờ; sau 19:30 VN thì nhận 1 dòng "để mai")',
